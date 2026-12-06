@@ -380,6 +380,80 @@ impl VampireRig {
             }
         }
 
+        // Attach a Gothic Dark-Steel Sword onto the animated Right Hand bone of HYB_VampireMale_Prefab.
+        let right_hand = scene.game_objects.iter().find_map(|(&go_id, go)| {
+            let n = go.name.to_lowercase();
+            if (n.contains("hand") || n.contains("weapon"))
+                && (n.contains("_r") || n.contains("right") || n.ends_with("r"))
+            {
+                let tid = scene.transform_of(go_id)?;
+                scene.path_below(tid, root)?;
+                Some(tid)
+            } else {
+                None
+            }
+        });
+        if let Some(hand_tid) = right_hand {
+            let mut hand_frames = Vec::with_capacity(sample_count);
+            for i in 0..sample_count {
+                let t = clip.duration * i as f32 / sample_count as f32;
+                if let Ok(b) = sample_bones(&scene, root, &[hand_tid], &clip, t) {
+                    hand_frames.push(b[0]);
+                }
+            }
+            if hand_frames.len() == sample_count {
+                let (sword_verts, sword_inds) = build_gothic_sword_mesh();
+                if let Ok(steel_tex) = rrising_render::texture::TextureData::flat(
+                    "vampire_sword_steel",
+                    [185, 192, 205, 255],
+                )
+                .upload(
+                    renderer.device(),
+                    renderer.queue(),
+                    renderer.device().features(),
+                ) {
+                    let mut frames = Vec::with_capacity(sample_count);
+                    for (fi, bone) in hand_frames.iter().enumerate() {
+                        let transformed: Vec<_> = sword_verts
+                            .iter()
+                            .map(|v| {
+                                let mut out = *v;
+                                for (row, vals) in bone.iter().enumerate().take(3) {
+                                    out.position[row] = (vals[0] * f64::from(v.position[0])
+                                        + vals[1] * f64::from(v.position[1])
+                                        + vals[2] * f64::from(v.position[2])
+                                        + vals[3])
+                                        as f32;
+                                    out.normal[row] = (vals[0] * f64::from(v.normal[0])
+                                        + vals[1] * f64::from(v.normal[1])
+                                        + vals[2] * f64::from(v.normal[2]))
+                                        as f32;
+                                }
+                                out
+                            })
+                            .collect();
+                        if let Ok(gpu) = mesh::upload_vertices(
+                            renderer.device(),
+                            &format!("vampire_sword_{fi}"),
+                            &transformed,
+                            &sword_inds,
+                            1,
+                            false,
+                        ) {
+                            frames.push(gpu);
+                        }
+                    }
+                    if frames.len() == sample_count {
+                        parts.push(SkinnedPartFrames {
+                            frames,
+                            tex: steel_tex,
+                            cutout: false,
+                        });
+                    }
+                }
+            }
+        }
+
         ensure!(!parts.is_empty(), "no skinned vampire parts loaded");
         Ok(Self {
             parts,
@@ -405,4 +479,86 @@ impl VampireRig {
             });
         }
     }
+}
+
+fn build_gothic_sword_mesh() -> (Vec<rrising_render::Vertex>, Vec<u32>) {
+    use rrising_render::Vertex;
+    let mut verts = Vec::new();
+    let mut inds = Vec::new();
+    let mut push_box = |min: [f32; 3], max: [f32; 3]| {
+        let base = verts.len() as u32;
+        let faces = [
+            (
+                [0.0, 0.0, 1.0],
+                [
+                    [min[0], min[1], max[2]],
+                    [max[0], min[1], max[2]],
+                    [max[0], max[1], max[2]],
+                    [min[0], max[1], max[2]],
+                ],
+            ),
+            (
+                [0.0, 0.0, -1.0],
+                [
+                    [max[0], min[1], min[2]],
+                    [min[0], min[1], min[2]],
+                    [min[0], max[1], min[2]],
+                    [max[0], max[1], min[2]],
+                ],
+            ),
+            (
+                [1.0, 0.0, 0.0],
+                [
+                    [max[0], min[1], max[2]],
+                    [max[0], min[1], min[2]],
+                    [max[0], max[1], min[2]],
+                    [max[0], max[1], max[2]],
+                ],
+            ),
+            (
+                [-1.0, 0.0, 0.0],
+                [
+                    [min[0], min[1], min[2]],
+                    [min[0], min[1], max[2]],
+                    [min[0], max[1], max[2]],
+                    [min[0], max[1], min[2]],
+                ],
+            ),
+            (
+                [0.0, 1.0, 0.0],
+                [
+                    [min[0], max[1], max[2]],
+                    [max[0], max[1], max[2]],
+                    [max[0], max[1], min[2]],
+                    [min[0], max[1], min[2]],
+                ],
+            ),
+            (
+                [0.0, -1.0, 0.0],
+                [
+                    [min[0], min[1], min[2]],
+                    [max[0], min[1], min[2]],
+                    [max[0], min[1], max[2]],
+                    [min[0], min[1], max[2]],
+                ],
+            ),
+        ];
+        for (fi, (n, pts)) in faces.iter().enumerate() {
+            let o = base + fi as u32 * 4;
+            for p in pts {
+                verts.push(Vertex {
+                    position: *p,
+                    normal: *n,
+                    uv: [0.5, 0.5],
+                });
+            }
+            inds.extend_from_slice(&[o, o + 1, o + 2, o, o + 2, o + 3]);
+        }
+    };
+    // Hilt, crossguard, and tapered gothic blade extending along +Z from the right hand.
+    push_box([-0.022, -0.022, -0.18], [0.022, 0.022, 0.06]);
+    push_box([-0.14, -0.028, 0.05], [0.14, 0.028, 0.095]);
+    push_box([-0.036, -0.014, 0.095], [0.036, 0.014, 0.88]);
+    push_box([-0.022, -0.010, 0.88], [0.022, 0.010, 1.06]);
+    (verts, inds)
 }

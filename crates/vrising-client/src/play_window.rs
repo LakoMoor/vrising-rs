@@ -60,6 +60,7 @@ struct PlayState {
     dash_cd: f32,
     show_inventory: bool,
     show_castle: bool,
+    cursor_pos: Option<[f32; 2]>,
     last_frame: Instant,
     elapsed: f64,
 }
@@ -222,6 +223,7 @@ impl ApplicationHandler for App {
             dash_cd: 0.0,
             show_inventory: false,
             show_castle: false,
+            cursor_pos: None,
             last_frame: Instant::now(),
             elapsed: 0.0,
         });
@@ -235,6 +237,9 @@ impl ApplicationHandler for App {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(sz) if sz.width > 0 && sz.height > 0 => {
                 s.renderer.resize(sz.width, sz.height);
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                s.cursor_pos = Some([position.x as f32, position.y as f32]);
             }
             WindowEvent::MouseWheel {
                 delta: MouseScrollDelta::LineDelta(_, dy),
@@ -429,14 +434,16 @@ impl ApplicationHandler for App {
                     .collect();
 
                 let neutral = s.renderer.neutral_view();
+                let terrain_draws = s.world.draw_calls(&neutral);
                 let mut draws = s.world.draw_calls(&neutral);
                 s.vampire.append_draws(s.anim_t, &p_inst, &mut draws);
                 s.wolf
                     .append_draws(s.elapsed as f32, &e_insts[0], &mut draws);
                 s.skeleton
                     .append_draws(s.elapsed as f32 * 0.75, &e_insts[1], &mut draws);
+                let mut vfx_draws = Vec::new();
                 if !bolt_insts.is_empty() {
-                    draws.push(rrising_render::DrawCall {
+                    vfx_draws.push(rrising_render::DrawCall {
                         mesh: &s.orb_mesh,
                         instances: &bolt_insts,
                         texture: &s.bolt_tex.view,
@@ -522,9 +529,20 @@ impl ApplicationHandler for App {
                     gear_level: 34,
                     phys_power: 28.5,
                     spell_power: 36.0,
+                    cursor_pos: s.cursor_pos,
+                    has_minimap_tex: true,
                 };
+                let minimap_view = s.shadow_ren.render_minimap_topdown(
+                    s.renderer.device(),
+                    s.renderer.queue(),
+                    s.player.position,
+                    22.0,
+                    uniforms.light_dir,
+                    uniforms.ambient,
+                    &terrain_draws,
+                );
                 let built = s.hud.build(&hud_state);
-                let ui_layers = built.layers(&s.hud);
+                let ui_layers = built.layers_with_minimap(&s.hud, Some(&minimap_view));
                 let focus = [
                     s.player.position[0],
                     s.player.position[1] + 1.0,
@@ -537,6 +555,15 @@ impl ApplicationHandler for App {
                 } else {
                     [0.05, 0.07, 0.12, 0.018]
                 };
+                let (point_light_pos, point_light_color) =
+                    if let Some(b) = s.bolts.iter().find(|b| b.alive) {
+                        (
+                            [b.position[0], b.position[1] + 0.35, b.position[2], 7.5],
+                            [0.95, 0.22, 0.92, 2.2],
+                        )
+                    } else {
+                        ([0.0; 4], [0.0; 4])
+                    };
                 let s_frame = shadow_renderer::ShadowFrameUniforms {
                     view_proj: uniforms.view_proj,
                     light_view_proj: light_vp,
@@ -544,6 +571,8 @@ impl ApplicationHandler for App {
                     light_dir: uniforms.light_dir,
                     ambient: uniforms.ambient,
                     fog_color,
+                    point_light_pos,
+                    point_light_color,
                 };
                 let view = s.shadow_ren.render_to_texture_ui(
                     s.renderer.device(),
@@ -552,6 +581,7 @@ impl ApplicationHandler for App {
                     h,
                     &s_frame,
                     &draws,
+                    &vfx_draws,
                     &ui_layers,
                 );
                 let full_rect = [[0.0, 0.0, w as f32, h as f32]];

@@ -79,10 +79,17 @@ pub struct HudAssets {
     pub castle_on: Option<LoadedSprite>,
     pub castle_upgrade: Option<LoadedSprite>,
     pub castle_capacity: Option<LoadedSprite>,
+    // Tracker, Hover & Quick Links
+    pub announcement_skull: Option<LoadedSprite>,
+    pub announcement_sun: Option<LoadedSprite>,
+    pub announcement_moon: Option<LoadedSprite>,
+    pub ability_frame_hover: Option<LoadedSprite>,
+    pub item_frame_hover: Option<LoadedSprite>,
 }
 
 const WHITE_TEX_IDX: usize = 0;
 const FONT_TEX_IDX: usize = 1;
+const MINIMAP_TEX_IDX: usize = usize::MAX;
 
 impl HudAssets {
     pub fn load(renderer: &Renderer, content: &GameContent) -> Result<Self> {
@@ -187,6 +194,11 @@ impl HudAssets {
             castle_on: load_sp(UI_F, 4506107956041515462),
             castle_upgrade: load_sp(HUD, 773707284697755097),
             castle_capacity: load_sp(HUD, 6344342115405134173),
+            announcement_skull: load_sp(HUD, 2277653814858918086),
+            announcement_sun: load_sp(HUD, 7282479701007265434),
+            announcement_moon: load_sp(HUD, 8363018227677647410),
+            ability_frame_hover: load_sp(UI_A, 5099438647248321502),
+            item_frame_hover: load_sp(HUD, 5572914237367360213),
             textures,
             font,
         })
@@ -228,6 +240,8 @@ pub struct HudFrameState {
     pub gear_level: u32,
     pub phys_power: f32,
     pub spell_power: f32,
+    pub cursor_pos: Option<[f32; 2]>,
+    pub has_minimap_tex: bool,
 }
 
 impl Default for HudFrameState {
@@ -253,6 +267,8 @@ impl Default for HudFrameState {
             gear_level: 34,
             phys_power: 28.5,
             spell_power: 36.0,
+            cursor_pos: None,
+            has_minimap_tex: false,
         }
     }
 }
@@ -285,14 +301,25 @@ impl BuiltHud {
         }
     }
 
-    pub fn layers<'a>(&'a self, assets: &'a HudAssets) -> Vec<UiLayer<'a>> {
+    pub fn layers_with_minimap<'a>(
+        &'a self,
+        assets: &'a HudAssets,
+        minimap_view: Option<&'a wgpu::TextureView>,
+    ) -> Vec<UiLayer<'a>> {
         self.batches
             .iter()
             .filter_map(|(idx, quads)| {
-                assets.textures.get(*idx).map(|tex| UiLayer {
-                    texture: &tex.view,
-                    quads: quads.as_slice(),
-                })
+                if *idx == MINIMAP_TEX_IDX {
+                    minimap_view.map(|view| UiLayer {
+                        texture: view,
+                        quads: quads.as_slice(),
+                    })
+                } else {
+                    assets.textures.get(*idx).map(|tex| UiLayer {
+                        texture: &tex.view,
+                        quads: quads.as_slice(),
+                    })
+                }
             })
             .collect()
     }
@@ -529,11 +556,18 @@ impl HudAssets {
                     ),
                 );
             }
-            // Gothic frame (Travel for Space, Ulti for T, Basic for others)
-            let frame_sp = match i {
-                3 => self.ability_frame_travel,
-                7 => self.ability_frame_ulti,
-                _ => self.ability_frame_basic,
+            // Gothic frame (Travel for Space, Ulti for T, Hover/Basic for others)
+            let slot_hovered = s.cursor_pos.is_some_and(|[mx, my]| {
+                mx >= sx && mx <= sx + slot_sz && my >= sy && my <= sy + slot_sz
+            });
+            let frame_sp = if slot_hovered {
+                self.ability_frame_hover.or(self.ability_frame_basic)
+            } else {
+                match i {
+                    3 => self.ability_frame_travel,
+                    7 => self.ability_frame_ulti,
+                    _ => self.ability_frame_basic,
+                }
             };
             out.push_sprite(
                 frame_sp,
@@ -642,23 +676,35 @@ impl HudAssets {
         let map_cx = map_x + map_sz * 0.5;
         let map_cy = map_y + map_sz * 0.5;
 
-        // Circular radar ground disk
-        out.push(
-            WHITE_TEX_IDX,
-            UiQuad::tinted(
-                [map_x + 10.0, map_y + 10.0, map_sz - 20.0, map_sz - 20.0],
-                full_uv,
-                [0.10, 0.14, 0.12, 0.86],
-            )
-            .with_circle_mask(0.5),
-        );
-        // Subtle inner ring on minimap
+        // Circular radar ground disk (live top-down orthographic terrain render when provided!)
+        if s.has_minimap_tex {
+            out.push(
+                MINIMAP_TEX_IDX,
+                UiQuad::tinted(
+                    [map_x + 10.0, map_y + 10.0, map_sz - 20.0, map_sz - 20.0],
+                    full_uv,
+                    [0.92, 0.94, 0.96, 0.95],
+                )
+                .with_circle_mask(0.49),
+            );
+        } else {
+            out.push(
+                WHITE_TEX_IDX,
+                UiQuad::tinted(
+                    [map_x + 10.0, map_y + 10.0, map_sz - 20.0, map_sz - 20.0],
+                    full_uv,
+                    [0.10, 0.14, 0.12, 0.86],
+                )
+                .with_circle_mask(0.5),
+            );
+        }
+        // Subtle inner compass ring on minimap
         out.push(
             WHITE_TEX_IDX,
             UiQuad::tinted(
                 [map_cx - 32.0, map_cy - 32.0, 64.0, 64.0],
                 full_uv,
-                [0.20, 0.28, 0.24, 0.28],
+                [0.85, 0.80, 0.68, 0.12],
             )
             .with_circle_mask(0.5),
         );
@@ -752,6 +798,140 @@ impl HudAssets {
                 } else {
                     [0.64, 0.78, 1.0, 0.98]
                 },
+            );
+            for q in txt {
+                out.push(FONT_TEX_IDX, q);
+            }
+        }
+
+        // -----------------------------------------------------------------
+        // 3B. TOP-LEFT V BLOOD / OBJECTIVE TRACKER + BOTTOM-LEFT HOTBAR 1..8
+        // -----------------------------------------------------------------
+        let tr_x = 18.0;
+        let tr_y = 18.0;
+        self.push_sprite_or_flat(
+            &mut out,
+            self.menu_bg,
+            [tr_x, tr_y, 268.0, 68.0],
+            [0.09, 0.08, 0.11, 0.78],
+        );
+        out.push_sprite(
+            self.announcement_skull,
+            [tr_x + 10.0, tr_y + 12.0, 34.0, 34.0],
+            [0.95, 0.28, 0.30, 0.96],
+        );
+        let env_icon = if s.is_day {
+            self.announcement_sun
+        } else {
+            self.announcement_moon
+        };
+        out.push_sprite(
+            env_icon,
+            [tr_x + 232.0, tr_y + 10.0, 26.0, 26.0],
+            if s.is_day {
+                [0.98, 0.82, 0.36, 0.95]
+            } else {
+                [0.64, 0.80, 1.0, 0.95]
+            },
+        );
+        {
+            let mut txt = Vec::new();
+            self.font.push_text(
+                &mut txt,
+                "HUNT: SILVERLIGHT VALLEY",
+                tr_x + 52.0,
+                tr_y + 11.0,
+                1.18,
+                [0.96, 0.86, 0.62, 0.98],
+            );
+            let alive = s.enemies.len();
+            let obj = format!("Targets remaining: {alive} / 2");
+            self.font.push_text(
+                &mut txt,
+                &obj,
+                tr_x + 52.0,
+                tr_y + 30.0,
+                1.05,
+                [0.88, 0.86, 0.84, 0.94],
+            );
+            let env_str = if s.is_day {
+                "Sun Exposure: Seek Shadow"
+            } else {
+                "Nightfall: Vampire Ascendant"
+            };
+            self.font.push_text(
+                &mut txt,
+                env_str,
+                tr_x + 52.0,
+                tr_y + 47.0,
+                0.95,
+                if s.is_day {
+                    [0.98, 0.72, 0.34, 0.95]
+                } else {
+                    [0.65, 0.80, 1.0, 0.95]
+                },
+            );
+            for q in txt {
+                out.push(FONT_TEX_IDX, q);
+            }
+        }
+
+        // Bottom-left compact 4-slot Quick Item Hotbar (1..4) with original ItemFrame_Normal/Hover
+        let hb_sz = 36.0;
+        let hb_x0 = 20.0;
+        let hb_y0 = h - hb_sz - 18.0;
+        let hotbar_keys = ["1", "2", "3", "4"];
+        for (idx, hk) in hotbar_keys.iter().enumerate() {
+            let hx = hb_x0 + idx as f32 * (hb_sz + 5.0);
+            let hovered = s.cursor_pos.is_some_and(|[mx, my]| {
+                mx >= hx && mx <= hx + hb_sz && my >= hb_y0 && my <= hb_y0 + hb_sz
+            });
+            out.push_sprite(
+                self.inv_slot,
+                [hx, hb_y0, hb_sz, hb_sz],
+                [0.85, 0.85, 0.90, 0.92],
+            );
+            if idx < self.item_icons.len() {
+                out.push_sprite(
+                    self.item_icons[idx],
+                    [hx + 4.0, hb_y0 + 4.0, hb_sz - 8.0, hb_sz - 8.0],
+                    [1.0, 1.0, 1.0, 0.98],
+                );
+            }
+            let fr = if hovered {
+                self.item_frame_hover.or(self.item_frame_normal)
+            } else {
+                self.item_frame_normal
+            };
+            out.push_sprite(
+                fr,
+                [hx - 2.0, hb_y0 - 2.0, hb_sz + 4.0, hb_sz + 4.0],
+                [1.0, 1.0, 1.0, 0.95],
+            );
+            let mut txt = Vec::new();
+            self.font.push_text(
+                &mut txt,
+                hk,
+                hx + 4.0,
+                hb_y0 + 2.0,
+                0.88,
+                [0.96, 0.90, 0.72, 0.96],
+            );
+            for q in txt {
+                out.push(FONT_TEX_IDX, q);
+            }
+        }
+
+        // Bottom-right subtle keybind hints ([TAB] Inventory  [H] Castle Heart)
+        {
+            let mut txt = Vec::new();
+            self.font.push_text(
+                &mut txt,
+                "[TAB] Inventory   [H] Castle Heart",
+                w - 246.0,
+                h - 24.0,
+                0.98,
+                [0.82, 0.78, 0.70, 0.85],
             );
             for q in txt {
                 out.push(FONT_TEX_IDX, q);

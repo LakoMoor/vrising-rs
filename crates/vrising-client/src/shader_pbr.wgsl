@@ -1,4 +1,5 @@
-// 1:1 V Rising wgpu PBR-lite + 2048x2048 PCF Directional Shadow Map + Atmospheric Fog shader.
+// 1:1 V Rising wgpu PBR-lite + 2048x2048 PCF Directional Shadow Map + Dynamic Point Light
+// + Atmospheric Fog + Additive VFX shader.
 
 struct Frame {
     view_proj: mat4x4<f32>,
@@ -6,7 +7,9 @@ struct Frame {
     camera_pos: vec4<f32>,
     light_dir: vec4<f32>,
     ambient: vec4<f32>,
-    fog_color: vec4<f32>, // rgb = fog color, w = fog density
+    fog_color: vec4<f32>,         // rgb = fog color, w = fog density
+    point_light_pos: vec4<f32>,   // xyz = world pos, w = radius (<= 0 disables)
+    point_light_color: vec4<f32>, // rgb = color, w = intensity
 };
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -97,7 +100,21 @@ fn shade(in: In, albedo: vec4<f32>) -> vec4<f32> {
 
     let sky = mix(0.38, 1.0, n.y * 0.5 + 0.5);
     let direct = frame.light_dir.w * mix(0.22, 1.0, shadow) * (ndl * 0.72 + half_lambert * 0.28);
-    let lit = frame.ambient.rgb * sky + vec3<f32>(direct) + vec3<f32>(spec);
+    var lit = frame.ambient.rgb * sky + vec3<f32>(direct) + vec3<f32>(spec);
+
+    // Dynamic spell point light (e.g. Shadowbolt crimson-violet illumination on terrain & enemies).
+    if (frame.point_light_pos.w > 0.01 && frame.point_light_color.w > 0.01) {
+        let to_p = frame.point_light_pos.xyz - in.world;
+        let p_dist = length(to_p);
+        let rad = frame.point_light_pos.w;
+        if (p_dist < rad) {
+            let p_dir = to_p / max(p_dist, 1e-4);
+            let atten = pow(1.0 - p_dist / rad, 2.0);
+            let p_ndl = max(dot(n, p_dir), 0.0) * 0.8 + 0.2;
+            lit = lit + frame.point_light_color.rgb * (frame.point_light_color.w * atten * p_ndl);
+        }
+    }
+
     let base_rgb = albedo.rgb * lit;
 
     // Gothic atmospheric distance fog synchronized with DayNightCycle.
@@ -119,4 +136,16 @@ fn fs_cutout(in: In) -> @location(0) vec4<f32> {
         discard;
     }
     return shade(in, albedo);
+}
+
+// Additive glowing energy VFX fragment shader (Shadowbolt core, crimson-violet aura & sparks).
+@fragment
+fn fs_vfx_additive(in: In) -> @location(0) vec4<f32> {
+    let n = normalize(in.normal);
+    let v = normalize(frame.camera_pos.xyz - in.world);
+    let rim = abs(dot(n, v));
+    let core = pow(rim, 1.4);
+    let tint = textureSample(albedo_map, albedo_sampler, in.uv).rgb;
+    let hot = mix(tint * 1.6, vec3<f32>(1.0, 0.82, 0.96), pow(rim, 4.0));
+    return vec4<f32>(hot * core * 1.45, core * 0.92);
 }

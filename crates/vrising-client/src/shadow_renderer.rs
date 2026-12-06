@@ -17,6 +17,8 @@ pub struct ShadowFrameUniforms {
     pub light_dir: [f32; 4],
     pub ambient: [f32; 4],
     pub fog_color: [f32; 4],
+    pub point_light_pos: [f32; 4],
+    pub point_light_color: [f32; 4],
 }
 
 /// Build an orthographic light-space matrix centered around `focus` looking along `-light_dir`.
@@ -192,6 +194,7 @@ pub struct ShadowRenderer {
     shadow_pipeline: wgpu::RenderPipeline,
     lit_pipeline: wgpu::RenderPipeline,
     cutout_pipeline: wgpu::RenderPipeline,
+    vfx_pipeline: wgpu::RenderPipeline,
     overlay_pipeline: wgpu::RenderPipeline,
     shadow_bind_group: wgpu::BindGroup,
     bind_layout: wgpu::BindGroupLayout,
@@ -403,6 +406,48 @@ impl ShadowRenderer {
 
         let lit_pipeline = make_lit("shadow_lit_opaque", "fs_main");
         let cutout_pipeline = make_lit("shadow_lit_cutout", "fs_cutout");
+        let vfx_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("vfx_additive_pipeline"),
+            layout: Some(&pipe_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[Some(vert_layout.clone()), Some(inst_layout.clone())],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_vfx_additive"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: color_format,
+                    blend: Some(wgpu::BlendState {
+                        color: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::SrcAlpha,
+                            dst_factor: wgpu::BlendFactor::One,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                        alpha: wgpu::BlendComponent::OVER,
+                    }),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
 
         let ov_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("hud_overlay_shader"),
@@ -554,6 +599,7 @@ impl ShadowRenderer {
             shadow_pipeline,
             lit_pipeline,
             cutout_pipeline,
+            vfx_pipeline,
             overlay_pipeline,
             shadow_bind_group,
             bind_layout,
@@ -567,25 +613,19 @@ impl ShadowRenderer {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn encode_scene_and_ui(
+    fn prepare_draws<'a>(
         &self,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        enc: &mut wgpu::CommandEncoder,
-        color_view: &wgpu::TextureView,
-        depth_view: &wgpu::TextureView,
-        width: u32,
-        height: u32,
-        frame: &ShadowFrameUniforms,
-        draws: &[DrawCall<'_>],
-        ui_layers: &[UiLayer<'_>],
-    ) {
-        queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(frame));
-
-        // Upload instance buffers & bind groups once for both shadow + lit passes.
-        let mut prepared = Vec::with_capacity(draws.len());
-        for d in draws {
+        list: &[DrawCall<'a>],
+    ) -> Vec<(
+        &'a rrising_render::GpuMesh,
+        bool,
+        u32,
+        wgpu::Buffer,
+        wgpu::BindGroup,
+    )> {
+        let mut out = Vec::with_capacity(list.len());
+        for d in list {
             if d.instances.is_empty() || d.mesh.index_count == 0 {
                 continue;
             }
@@ -620,8 +660,30 @@ impl ShadowRenderer {
                     },
                 ],
             });
-            prepared.push((d.mesh, d.cutout, d.instances.len() as u32, ibuf, bg));
+            out.push((d.mesh, d.cutout, d.instances.len() as u32, ibuf, bg));
         }
+        out
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn encode_scene_and_ui(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        enc: &mut wgpu::CommandEncoder,
+        color_view: &wgpu::TextureView,
+        depth_view: &wgpu::TextureView,
+        width: u32,
+        height: u32,
+        frame: &ShadowFrameUniforms,
+        draws: &[DrawCall<'_>],
+        vfx_draws: &[DrawCall<'_>],
+        ui_layers: &[UiLayer<'_>],
+    ) {
+        queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(frame));
+
+        let prepared = self.prepare_draws(device, draws);
+        let vfx_prepared = self.prepare_draws(device, vfx_draws);
 
         // Pass 1: 2048x2048 Directional Shadow Map.
         {
@@ -692,6 +754,17 @@ impl ShadowRenderer {
                 rp.set_vertex_buffer(1, ibuf.slice(..));
                 rp.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
                 rp.draw_indexed(0..mesh.index_count as u32, 0, 0..*count);
+            }
+            // Additive glowing energy VFX (Shadowbolt core, crimson-violet aura & sparks).
+            if !vfx_prepared.is_empty() {
+                rp.set_pipeline(&self.vfx_pipeline);
+                for (mesh, _, count, ibuf, bg) in &vfx_prepared {
+                    rp.set_bind_group(0, bg, &[]);
+                    rp.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
+                    rp.set_vertex_buffer(1, ibuf.slice(..));
+                    rp.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                    rp.draw_indexed(0..mesh.index_count as u32, 0, 0..*count);
+                }
             }
         }
 
@@ -813,8 +886,36 @@ impl ShadowRenderer {
         }
     }
 
-    /// Render the full 3-pass shadowed scene + 1:1 UI into an on-GPU texture (zero CPU readback),
-    /// returning a `TextureView` ready to blit onto a window surface.
+    /// Render a 256×256 top-down orthographic live minimap of the actual 3D terrain & cliffs
+    /// centered above `focus`, returning a `TextureView` for compositing inside `Map_Frame`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_minimap_topdown(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        focus: [f32; 3],
+        half_extent: f32,
+        light_dir: [f32; 4],
+        ambient: [f32; 4],
+        draws: &[DrawCall<'_>],
+    ) -> wgpu::TextureView {
+        let size = 256u32;
+        let vp = build_light_view_proj(focus, [0.02, 0.999, 0.02, 1.0], half_extent);
+        let map_frame = ShadowFrameUniforms {
+            view_proj: vp,
+            light_view_proj: build_light_view_proj(focus, light_dir, half_extent * 1.4),
+            camera_pos: [focus[0], focus[1] + half_extent * 2.2, focus[2], 1.0],
+            light_dir,
+            ambient: [ambient[0] * 1.1, ambient[1] * 1.1, ambient[2] * 1.1, 1.0],
+            fog_color: [0.08, 0.11, 0.10, 0.002],
+            point_light_pos: [0.0; 4],
+            point_light_color: [0.0; 4],
+        };
+        self.render_to_texture_ui(device, queue, size, size, &map_frame, draws, &[], &[])
+    }
+
+    /// Render the full 3-pass shadowed scene + additive VFX + 1:1 UI into an on-GPU texture
+    /// (zero CPU readback), returning a `TextureView` ready to blit onto a window surface.
     #[allow(clippy::too_many_arguments)]
     pub fn render_to_texture_ui(
         &self,
@@ -824,6 +925,7 @@ impl ShadowRenderer {
         height: u32,
         frame: &ShadowFrameUniforms,
         draws: &[DrawCall<'_>],
+        vfx_draws: &[DrawCall<'_>],
         ui_layers: &[UiLayer<'_>],
     ) -> wgpu::TextureView {
         let color_tex = device.create_texture(&wgpu::TextureDescriptor {
@@ -849,6 +951,7 @@ impl ShadowRenderer {
             height,
             frame,
             draws,
+            vfx_draws,
             ui_layers,
         );
         color_view
@@ -864,6 +967,7 @@ impl ShadowRenderer {
         height: u32,
         frame: &ShadowFrameUniforms,
         draws: &[DrawCall<'_>],
+        vfx_draws: &[DrawCall<'_>],
         ui_layers: &[UiLayer<'_>],
     ) {
         let depth_tex = device.create_texture(&wgpu::TextureDescriptor {
@@ -894,6 +998,7 @@ impl ShadowRenderer {
             height,
             frame,
             draws,
+            vfx_draws,
             ui_layers,
         );
         queue.submit(Some(enc.finish()));
@@ -922,7 +1027,7 @@ impl ShadowRenderer {
                 quads: qs.as_slice(),
             })
             .collect();
-        self.render_offscreen_ui(device, queue, width, height, frame, draws, &layers)
+        self.render_offscreen_ui(device, queue, width, height, frame, draws, &[], &layers)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -934,6 +1039,7 @@ impl ShadowRenderer {
         height: u32,
         frame: &ShadowFrameUniforms,
         draws: &[DrawCall<'_>],
+        vfx_draws: &[DrawCall<'_>],
         ui_layers: &[UiLayer<'_>],
     ) -> Result<(u32, u32, Vec<u8>)> {
         let color_tex = device.create_texture(&wgpu::TextureDescriptor {
@@ -980,6 +1086,7 @@ impl ShadowRenderer {
             height,
             frame,
             draws,
+            vfx_draws,
             ui_layers,
         );
 

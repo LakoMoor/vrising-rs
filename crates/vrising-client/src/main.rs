@@ -613,13 +613,16 @@ fn main() -> Result<()> {
                 }
             }
 
-            // Real terrain + Complete Vampire (head+hair+cloak) + REAL Wolf & Skeleton Mage rigs!
+            // Real terrain + Complete Vampire (head+hair+cloak+sword) + REAL Wolf & Skeleton Mage rigs!
+            let terrain_draws = world.draw_calls(&neutral);
             let mut frame_draws = world.draw_calls(&neutral);
             rig.append_draws(anim_t, &p_inst, &mut frame_draws);
             enemy_rig_0.append_draws(anim_t * 0.85, &enemy_insts[0], &mut frame_draws);
             enemy_rig_1.append_draws(anim_t * 0.70, &enemy_insts[1], &mut frame_draws);
+
+            let mut vfx_draws = Vec::new();
             if !trail_insts.is_empty() {
-                frame_draws.push(rrising_render::DrawCall {
+                vfx_draws.push(rrising_render::DrawCall {
                     mesh: &bolt_mesh,
                     instances: &trail_insts,
                     texture: &trail_tex.view,
@@ -627,7 +630,7 @@ fn main() -> Result<()> {
                 });
             }
             if !bolt_insts.is_empty() {
-                frame_draws.push(rrising_render::DrawCall {
+                vfx_draws.push(rrising_render::DrawCall {
                     mesh: &bolt_mesh,
                     instances: &bolt_insts,
                     texture: &bolt_tex.view,
@@ -644,6 +647,15 @@ fn main() -> Result<()> {
             } else {
                 [0.05, 0.07, 0.12, 0.018]
             };
+            let (point_light_pos, point_light_color) =
+                if let Some(b) = bolts.iter().find(|b| b.alive) {
+                    (
+                        [b.position[0], b.position[1] + 0.35, b.position[2], 7.5],
+                        [0.95, 0.22, 0.92, 2.2],
+                    )
+                } else {
+                    ([0.0; 4], [0.0; 4])
+                };
             let s_frame = shadow_renderer::ShadowFrameUniforms {
                 view_proj: uniforms.view_proj,
                 light_view_proj: light_vp,
@@ -651,7 +663,19 @@ fn main() -> Result<()> {
                 light_dir: uniforms.light_dir,
                 ambient: uniforms.ambient,
                 fog_color,
+                point_light_pos,
+                point_light_color,
             };
+            // Render live 256×256 top-down orthographic minimap of the actual 3D terrain!
+            let minimap_view = shadow_ren.render_minimap_topdown(
+                renderer.device(),
+                renderer.queue(),
+                player.position,
+                22.0,
+                uniforms.light_dir,
+                uniforms.ambient,
+                &terrain_draws,
+            );
 
             // Project living enemies into 2D screen-space for 1:1 V Rising Nameplates & Minimap blips!
             let enemy_meta = [
@@ -734,9 +758,11 @@ fn main() -> Result<()> {
                 gear_level: 34,
                 phys_power: 28.5,
                 spell_power: 36.0,
+                cursor_pos: None,
+                has_minimap_tex: true,
             };
             let built_hud = hud_assets.build(&hud_state);
-            let ui_layers = built_hud.layers(&hud_assets);
+            let ui_layers = built_hud.layers_with_minimap(&hud_assets, Some(&minimap_view));
 
             let (w, h, rgba) = shadow_ren.render_offscreen_ui(
                 renderer.device(),
@@ -745,6 +771,7 @@ fn main() -> Result<()> {
                 args.height,
                 &s_frame,
                 &frame_draws,
+                &vfx_draws,
                 &ui_layers,
             )?;
             if let Some(dir) = &args.capture_combat_gif_dir {

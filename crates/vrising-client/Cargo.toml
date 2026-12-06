@@ -12,6 +12,7 @@ path = "src/main.rs"
 anyhow.workspace = true
 bytemuck.workspace = true
 env_logger.workspace = true
+fontdue.workspace = true
 image.workspace = true
 log.workspace = true
 pollster.workspace = true
