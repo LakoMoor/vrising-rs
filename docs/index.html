@@ -1,0 +1,764 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>vrising-rs — 1:1 Rust Port of V Rising</title>
+  <meta name="description" content="True 1:1 Rust port of V Rising (v1.1.13.0-r99712-b17) reverse-engineered via IL2CPP v31 + Ghidra 12.2 + Unity Canvas, rendered with wgpu Cook-Torrance PBR, ACES, 2048x2048 PCF shadows, and original assets." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@500;700;900&family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg-0: #07060a;
+      --bg-1: #0e0c13;
+      --bg-2: #16121e;
+      --border: rgba(212, 165, 106, 0.22);
+      --border-strong: rgba(210, 46, 58, 0.55);
+      --crimson: #c91e2e;
+      --crimson-glow: rgba(201, 30, 46, 0.38);
+      --gold: #e6c281;
+      --gold-dim: #a98e62;
+      --text: #ece7e0;
+      --muted: #9e96a8;
+      --violet: #b64ce8;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html { scroll-behavior: smooth; }
+    body {
+      background:
+        radial-gradient(ellipse 80% 50% at 50% -10%, rgba(168, 22, 38, 0.22), transparent 65%),
+        radial-gradient(ellipse 60% 40% at 85% 30%, rgba(114, 34, 168, 0.10), transparent 60%),
+        var(--bg-0);
+      color: var(--text);
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+      line-height: 1.6;
+      overflow-x: hidden;
+    }
+
+    h1, h2, h3, .serif {
+      font-family: 'Cinzel', Georgia, serif;
+      letter-spacing: 0.04em;
+    }
+    code, pre, .mono {
+      font-family: 'JetBrains Mono', Consolas, monospace;
+    }
+
+    /* Navigation */
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      backdrop-filter: blur(14px);
+      background: rgba(7, 6, 10, 0.82);
+      border-bottom: 1px solid var(--border);
+    }
+    .nav-wrap {
+      max-width: 1220px;
+      margin: 0 auto;
+      padding: 14px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      text-decoration: none;
+      color: var(--gold);
+      font-family: 'Cinzel', Georgia, serif;
+      font-weight: 900;
+      font-size: 1.15rem;
+      letter-spacing: 0.1em;
+    }
+    .brand-orb {
+      width: 24px;
+      height: 24px;
+      border-radius: 50%;
+      background: radial-gradient(circle at 35% 30%, #ff6b78, #b40e1f 58%, #3c040b);
+      box-shadow: 0 0 14px var(--crimson-glow), inset 0 0 4px rgba(255,255,255,0.45);
+      border: 1px solid rgba(230, 194, 129, 0.65);
+    }
+    nav {
+      display: flex;
+      align-items: center;
+      gap: 24px;
+      flex-wrap: wrap;
+    }
+    nav a {
+      color: var(--muted);
+      text-decoration: none;
+      font-size: 0.9rem;
+      font-weight: 500;
+      transition: color 0.2s;
+    }
+    nav a:hover { color: var(--gold); }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 20px;
+      border-radius: 6px;
+      font-weight: 600;
+      font-size: 0.9rem;
+      text-decoration: none;
+      cursor: pointer;
+      transition: transform 0.16s, box-shadow 0.2s, background 0.2s, border-color 0.2s;
+      border: 1px solid var(--border);
+    }
+    .btn-primary {
+      background: linear-gradient(135deg, #c91e2e 0%, #7d0c19 100%);
+      color: #fff6ee;
+      border-color: rgba(230, 194, 129, 0.55);
+      box-shadow: 0 6px 24px rgba(201, 30, 46, 0.35);
+    }
+    .btn-primary:hover {
+      transform: translateY(-1px);
+      box-shadow: 0 10px 30px rgba(201, 30, 46, 0.52);
+    }
+    .btn-ghost {
+      background: rgba(255, 255, 255, 0.03);
+      color: var(--gold);
+    }
+    .btn-ghost:hover {
+      background: rgba(230, 194, 129, 0.08);
+      border-color: var(--gold);
+    }
+
+    /* Container */
+    .container {
+      max-width: 1220px;
+      margin: 0 auto;
+      padding: 0 24px;
+    }
+
+    /* Hero */
+    .hero {
+      padding: 68px 0 56px;
+      text-align: center;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 14px;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--gold);
+      background: rgba(201, 30, 46, 0.14);
+      border: 1px solid rgba(201, 30, 46, 0.45);
+      margin-bottom: 20px;
+    }
+    .hero h1 {
+      font-size: clamp(2.2rem, 5vw, 3.85rem);
+      font-weight: 900;
+      line-height: 1.12;
+      background: linear-gradient(180deg, #fff5e1 0%, #e6c281 55%, #b48a52 100%);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+      margin-bottom: 18px;
+      text-shadow: 0 10px 40px rgba(201, 30, 46, 0.28);
+    }
+    .hero p.lead {
+      max-width: 780px;
+      margin: 0 auto 28px;
+      color: var(--muted);
+      font-size: 1.08rem;
+    }
+    .hero-actions {
+      display: flex;
+      justify-content: center;
+      gap: 14px;
+      flex-wrap: wrap;
+      margin-bottom: 40px;
+    }
+
+    /* Showcase Frame */
+    .hero-stage {
+      position: relative;
+      border-radius: 14px;
+      padding: 6px;
+      background: linear-gradient(145deg, rgba(230, 194, 129, 0.45), rgba(201, 30, 46, 0.45), rgba(114, 34, 168, 0.35));
+      box-shadow: 0 28px 80px rgba(0, 0, 0, 0.75), 0 0 60px rgba(201, 30, 46, 0.18);
+      max-width: 1080px;
+      margin: 0 auto;
+    }
+    .hero-stage img {
+      display: block;
+      width: 100%;
+      border-radius: 10px;
+      cursor: zoom-in;
+    }
+    .stage-caption {
+      position: absolute;
+      bottom: 18px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: rgba(7, 6, 10, 0.78);
+      backdrop-filter: blur(8px);
+      border: 1px solid var(--border);
+      padding: 6px 16px;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      color: var(--gold);
+      white-space: nowrap;
+      pointer-events: none;
+    }
+
+    /* Metrics Bar */
+    .metrics {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 16px;
+      margin: 48px auto 72px;
+    }
+    .metric {
+      background: linear-gradient(180deg, rgba(22, 18, 30, 0.9), rgba(14, 12, 19, 0.95));
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 20px 18px;
+      text-align: center;
+    }
+    .metric-val {
+      font-family: 'Cinzel', Georgia, serif;
+      font-size: 1.65rem;
+      font-weight: 700;
+      color: var(--gold);
+    }
+    .metric-lbl {
+      font-size: 0.8rem;
+      color: var(--muted);
+      margin-top: 4px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+    }
+
+    /* Sections */
+    section {
+      padding: 56px 0;
+    }
+    .section-head {
+      text-align: center;
+      margin-bottom: 36px;
+    }
+    .section-head h2 {
+      font-size: clamp(1.6rem, 3vw, 2.3rem);
+      color: var(--gold);
+      margin-bottom: 10px;
+    }
+    .section-head p {
+      color: var(--muted);
+      max-width: 680px;
+      margin: 0 auto;
+    }
+
+    /* Feature Grid */
+    .features {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      gap: 20px;
+    }
+    .card {
+      background: linear-gradient(180deg, rgba(22, 18, 30, 0.85), rgba(13, 11, 18, 0.96));
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 24px;
+      transition: border-color 0.2s, transform 0.2s;
+    }
+    .card:hover {
+      border-color: var(--border-strong);
+      transform: translateY(-2px);
+    }
+    .card-tag {
+      display: inline-block;
+      font-size: 0.72rem;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: #ff6b78;
+      margin-bottom: 8px;
+      font-weight: 600;
+    }
+    .card h3 {
+      font-size: 1.15rem;
+      color: var(--gold);
+      margin-bottom: 10px;
+    }
+    .card p {
+      color: var(--muted);
+      font-size: 0.93rem;
+    }
+
+    /* Gallery */
+    .filter-bar {
+      display: flex;
+      justify-content: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-bottom: 26px;
+    }
+    .filter-btn {
+      background: rgba(255, 255, 255, 0.03);
+      color: var(--muted);
+      border: 1px solid var(--border);
+      padding: 8px 16px;
+      border-radius: 999px;
+      font-size: 0.84rem;
+      cursor: pointer;
+      transition: all 0.2s;
+    }
+    .filter-btn.active, .filter-btn:hover {
+      background: rgba(201, 30, 46, 0.22);
+      color: var(--gold);
+      border-color: rgba(230, 194, 129, 0.6);
+    }
+    .gallery {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+      gap: 22px;
+    }
+    .shot {
+      background: var(--bg-1);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      overflow: hidden;
+      transition: transform 0.2s, border-color 0.2s, box-shadow 0.2s;
+    }
+    .shot:hover {
+      transform: translateY(-3px);
+      border-color: var(--border-strong);
+      box-shadow: 0 16px 40px rgba(0, 0, 0, 0.65);
+    }
+    .shot img {
+      display: block;
+      width: 100%;
+      aspect-ratio: 16 / 9;
+      object-fit: cover;
+      cursor: zoom-in;
+      background: #050507;
+    }
+    .shot-body {
+      padding: 16px 18px;
+    }
+    .shot-body h3 {
+      font-size: 1rem;
+      color: var(--gold);
+      margin-bottom: 6px;
+    }
+    .shot-body p {
+      font-size: 0.87rem;
+      color: var(--muted);
+    }
+
+    /* Ghidra Parity Table */
+    .table-wrap {
+      overflow-x: auto;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      background: var(--bg-1);
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.9rem;
+    }
+    th, td {
+      padding: 13px 16px;
+      text-align: left;
+      border-bottom: 1px solid rgba(212, 165, 106, 0.12);
+    }
+    th {
+      background: rgba(201, 30, 46, 0.12);
+      color: var(--gold);
+      font-family: 'Cinzel', Georgia, serif;
+      font-size: 0.84rem;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+    }
+    tr:last-child td { border-bottom: none; }
+    td code {
+      color: #ff8e99;
+      background: rgba(201, 30, 46, 0.12);
+      padding: 2px 6px;
+      border-radius: 4px;
+      font-size: 0.82rem;
+    }
+    .badge-ok {
+      display: inline-block;
+      padding: 2px 9px;
+      border-radius: 999px;
+      font-size: 0.74rem;
+      font-weight: 600;
+      color: #8cf2a7;
+      background: rgba(34, 197, 94, 0.14);
+      border: 1px solid rgba(34, 197, 94, 0.35);
+    }
+
+    /* Quickstart */
+    .code-box {
+      position: relative;
+      background: #09080d;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 20px 22px;
+      overflow-x: auto;
+      color: #f3e8d8;
+      font-size: 0.88rem;
+      line-height: 1.7;
+    }
+    .keys-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+      gap: 10px;
+      margin-top: 22px;
+    }
+    .key-item {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      background: var(--bg-1);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      font-size: 0.85rem;
+      color: var(--muted);
+    }
+    kbd {
+      background: rgba(230, 194, 129, 0.14);
+      border: 1px solid rgba(230, 194, 129, 0.45);
+      color: var(--gold);
+      padding: 2px 8px;
+      border-radius: 4px;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 0.78rem;
+      font-weight: 600;
+      min-width: 34px;
+      text-align: center;
+    }
+
+    /* Footer */
+    footer {
+      border-top: 1px solid var(--border);
+      padding: 36px 24px;
+      text-align: center;
+      color: var(--muted);
+      font-size: 0.86rem;
+      margin-top: 40px;
+    }
+    footer a { color: var(--gold); text-decoration: none; }
+    footer a:hover { text-decoration: underline; }
+
+    /* Lightbox */
+    .lightbox {
+      position: fixed;
+      inset: 0;
+      z-index: 100;
+      background: rgba(4, 3, 7, 0.92);
+      backdrop-filter: blur(10px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      cursor: zoom-out;
+    }
+    .lightbox.open { display: flex; }
+    .lightbox img {
+      max-width: 95vw;
+      max-height: 90vh;
+      border-radius: 10px;
+      border: 1px solid rgba(230, 194, 129, 0.5);
+      box-shadow: 0 24px 80px rgba(0, 0, 0, 0.9);
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="nav-wrap">
+      <a href="#" class="brand">
+        <span class="brand-orb"></span>
+        VRISING-RS
+      </a>
+      <nav>
+        <a href="#features">Systems</a>
+        <a href="#gallery">Screenshots &amp; GIFs</a>
+        <a href="#parity">Ghidra Parity</a>
+        <a href="#run">Quick Start</a>
+        <a class="btn btn-primary" href="https://github.com/LakoMoor/vrising-rs" target="_blank" rel="noreferrer">GitHub Repo</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="hero">
+      <div class="pill">v1.1.13.0-r99712-b17 • Clean-Slate 1:1 Rust Port</div>
+      <h1>V Rising Rebuilt 1:1 in Rust</h1>
+      <p class="lead">
+        Reverse-engineered directly from the pinned Unity DOTS / IL2CPP game binaries with <strong>Ghidra 12.2</strong>,
+        <strong>Unity Canvas</strong> sprite extraction, and live <code>VRisingServer.exe</code> differential oracles —
+        rendered natively with <strong>wgpu Cook-Torrance PBR</strong>, <strong>ACES Filmic</strong> tone-mapping, and <strong>2048×2048 PCF</strong> shadows.
+      </p>
+      <div class="hero-actions">
+        <a class="btn btn-primary" href="#gallery">Explore 1:1 Captures</a>
+        <a class="btn btn-ghost" href="#parity">Inspect Ghidra VAs</a>
+        <a class="btn btn-ghost" href="https://github.com/LakoMoor/vrising-rs" target="_blank" rel="noreferrer">Source on GitHub</a>
+      </div>
+
+      <div class="hero-stage">
+        <img src="media/master_showcase.gif" alt="vrising-rs 1:1 live combat, PBR lighting, and full HUD showcase" onclick="openLightbox(this.src)" />
+        <div class="stage-caption">Live 1:1 Capture — Cook-Torrance PBR • ACES • 2048×2048 PCF • Full Unity Canvas HUD</div>
+      </div>
+
+      <div class="metrics">
+        <div class="metric">
+          <div class="metric-val">10 / 10</div>
+          <div class="metric-lbl">Oracle &amp; Ghidra Tests</div>
+        </div>
+        <div class="metric">
+          <div class="metric-val">2048²</div>
+          <div class="metric-lbl">3×3 PCF Shadow Map</div>
+        </div>
+        <div class="metric">
+          <div class="metric-val">4,553</div>
+          <div class="metric-lbl">Server TileBlob Templates</div>
+        </div>
+        <div class="metric">
+          <div class="metric-val">9,474+</div>
+          <div class="metric-lbl">Silverlight Chunk Instances</div>
+        </div>
+        <div class="metric">
+          <div class="metric-val">1:1 UI</div>
+          <div class="metric-lbl">Original Unity Canvas Art</div>
+        </div>
+      </div>
+    </section>
+
+    <section id="features">
+      <div class="section-head">
+        <h2>True 1:1 Architecture — Zero Placeholders</h2>
+        <p>Every shader pass, animation state, UI frame, boss portrait, and combat formula comes directly from the shipped game assets and decompiled IL2CPP bytecode.</p>
+      </div>
+      <div class="features">
+        <div class="card">
+          <span class="card-tag">Graphics • wgpu 30</span>
+          <h3>Cook-Torrance PBR &amp; ACES Filmic</h3>
+          <p>GGX microfacet specular, Fresnel-Schlick, gothic hemisphere ambient, silhouette rim lighting, 2048×2048 3×3 PCF soft shadows, foliage wind sway, and 4 simultaneous dynamic point lights.</p>
+        </div>
+        <div class="card">
+          <span class="card-tag">1:1 UI • Unity Canvas</span>
+          <h3>Original Sprites &amp; Live 3D Minimap</h3>
+          <p>Extracted directly from <code>26fae5e0b4c6a9c2db14710268c2d097</code>: Blood Pool Globe with liquid shader fill, curved Health Bar, 8 Ability Slots, crisp serif TTF typography, and a live 256×256 top-down 3D minimap inside <code>Map_Frame</code>.</p>
+        </div>
+        <div class="card">
+          <span class="card-tag">Menus &amp; Gameplay</span>
+          <h3>V Blood, Spellbook, World Map &amp; Wolf Form</h3>
+          <p>Interactive Inventory (<code>Tab</code>), Blood Spellbook (<code>J</code>), V Blood Boss Tracker (<code>K</code>) with 5 real boss portraits, Full-Screen World Map (<code>M</code>), Wolf Form shapeshifting (<code>V</code>), and glowing 3D Castle Heart placement (<code>B</code>).</p>
+        </div>
+        <div class="card">
+          <span class="card-tag">Animation • Skeletal</span>
+          <h3>Multi-Clip Animation State Machine</h3>
+          <p>Real skeletal rigs (<code>HYB_VampireMale_Prefab</code> with <code>SkinnedMeshRenderer</code> hair &amp; 3D sword, <code>HYB_CreatureWolf_Cursed01</code>, <code>HYB_CreatureGhoul_SkeletonMage</code>) transitioning across <code>Idle</code>, <code>Run</code>, <code>Cast</code>, and <code>Death</code>.</p>
+        </div>
+        <div class="card">
+          <span class="card-tag">Reverse Engineering</span>
+          <h3>Ghidra 12.2 Server + Client Parity</h3>
+          <p>Decompiled server combat, swept circle tile collision, movement, day/night transitions, patrol AI, ability cast times, castle claim rules, and client UI binders — locked down with unit tests.</p>
+        </div>
+        <div class="card">
+          <span class="card-tag">Differential Oracle</span>
+          <h3>Live VRisingServer.exe Verification</h3>
+          <p>Automated oracle harness boots the pinned Windows <code>VRisingServer.exe</code>, captures <code>AutoSave_0.save.gz</code> → <code>AutoSave_1.save.gz</code> (2,653 persistent chunks), and validates binary persistence parity in CI tests.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="gallery">
+      <div class="section-head">
+        <h2>Verified 1:1 Screenshots &amp; Animated GIFs</h2>
+        <p>Click any capture to inspect full-resolution details. Every frame is rendered natively by <code>vrising-client</code> in Rust.</p>
+      </div>
+      <div class="filter-bar">
+        <button class="filter-btn active" onclick="filterShots('all', this)">All Captures</button>
+        <button class="filter-btn" onclick="filterShots('ui', this)">1:1 UI &amp; Menus</button>
+        <button class="filter-btn" onclick="filterShots('graphics', this)">PBR &amp; World</button>
+        <button class="filter-btn" onclick="filterShots('gif', this)">Animated GIFs</button>
+      </div>
+      <div class="gallery" id="galleryGrid">
+        <article class="shot" data-cat="graphics ui">
+          <img src="media/pbr_aces_hud.png" alt="Cook-Torrance PBR, ACES, dynamic spell light, and complete 1:1 HUD" onclick="openLightbox(this.src)" />
+          <div class="shot-body">
+            <h3>Cook-Torrance PBR, ACES &amp; Full 1:1 HUD</h3>
+            <p>Dynamic Shadowbolt point light casting violet specular highlights across Silverlight rocks alongside Blood Pool Globe, Ability Bar, live 3D minimap, and Enemy Nameplates.</p>
+          </div>
+        </article>
+        <article class="shot" data-cat="ui">
+          <img src="media/vblood_worldmap.png" alt="V Blood Boss Tracker with real portraits and World Map" onclick="openLightbox(this.src)" />
+          <div class="shot-body">
+            <h3>V Blood Carriers [K] &amp; World Map [M]</h3>
+            <p>Original V Blood boss portraits (Keely, Octavian, Mairwyn, Lord Styx, Solarus) paired with the high-resolution orthographic 3D Silverlight Hills world map.</p>
+          </div>
+        </article>
+        <article class="shot" data-cat="ui">
+          <img src="media/spellbook_inventory_castle.png" alt="Inventory, Blood Spellbook, and Castle Heart menus" onclick="openLightbox(this.src)" />
+          <div class="shot-body">
+            <h3>Inventory [Tab], Spellbook [J] &amp; Castle Heart [H]</h3>
+            <p>Authentic gothic menus with InventoryDoll, 4×4 item grid, Blood Spellbook, and clickable Castle Heart upgrade panel backed by <code>vrising-sim</code>.</p>
+          </div>
+        </article>
+        <article class="shot" data-cat="graphics ui">
+          <img src="media/wolfform_combat.png" alt="Wolf Form shapeshifting combat" onclick="openLightbox(this.src)" />
+          <div class="shot-body">
+            <h3>Wolf Form [V] Shapeshifting &amp; Combat</h3>
+            <p>Live shapeshift into <code>HYB_CreatureWolf_Cursed01</code> with 1.45× movement speed bonus while casting additive Shadowbolt against Cursed Wolf and Skeleton Mage.</p>
+          </div>
+        </article>
+        <article class="shot" data-cat="graphics">
+          <img src="media/terrain_silverlight.png" alt="Real Silverlight Mountain terrain chunk" onclick="openLightbox(this.src)" />
+          <div class="shot-body">
+            <h3>Real Silverlight Mountain World Chunk</h3>
+            <p>9,474 DOTSBIN instances across 226 meshes and 93 BCn textures loaded directly from <code>c6d34432693f24046ae5916650cc70ef.0.entities</code>.</p>
+          </div>
+        </article>
+        <article class="shot" data-cat="graphics gif">
+          <img src="media/day_night_cycle.gif" alt="1:1 Day/Night cycle animation on real terrain" onclick="openLightbox(this.src)" />
+          <div class="shot-body">
+            <h3>1:1 Day/Night Cycle (GIF)</h3>
+            <p>Real-time sun/moon lighting and atmospheric transitions driven by decompiled <code>ProjectM.DayNightCycle</code> (<code>0x1878741e0..3f0</code>).</p>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <section id="parity">
+      <div class="section-head">
+        <h2>Ghidra 12.2 Virtual Address Parity</h2>
+        <p>Verified against pinned <code>VRising_Server/GameAssembly.dll</code> and client <code>GameAssembly.dll</code> (SHA-256 <code>a23f36d5...</code>).</p>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Original IL2CPP Method</th>
+              <th>Pinned VA</th>
+              <th>Rust Module</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>ProjectM.DayNightCycle</code> (TimeOfDay / Transitions)</td>
+              <td><code>0x1878741e0..3f0</code></td>
+              <td><code>vrising_sim::world_time</code></td>
+              <td><span class="badge-ok">1:1 Verified</span></td>
+            </tr>
+            <tr>
+              <td><code>TileMapCollisionMath.CheckMovingCircle</code></td>
+              <td><code>0x187956d70 → 0x18255c280</code></td>
+              <td><code>vrising_sim::map_collision</code></td>
+              <td><span class="badge-ok">1:1 Verified</span></td>
+            </tr>
+            <tr>
+              <td><code>GameplayInputSystem.GetMovement</code> / <code>DoMovement</code></td>
+              <td><code>0x187e54cf0</code> / <code>0x1883acd50</code></td>
+              <td><code>vrising_sim::movement</code></td>
+              <td><span class="badge-ok">1:1 Verified</span></td>
+            </tr>
+            <tr>
+              <td><code>DealDamageSystem.DealDamage</code> / <code>GetDamage</code></td>
+              <td><code>0x186702f20</code> / <code>0x1867057b0</code></td>
+              <td><code>vrising_sim::damage</code></td>
+              <td><span class="badge-ok">1:1 Verified</span></td>
+            </tr>
+            <tr>
+              <td><code>MovePatrolJob.Execute</code></td>
+              <td><code>0x1863e68e0</code></td>
+              <td><code>vrising_sim::patrol</code></td>
+              <td><span class="badge-ok">1:1 Verified</span></td>
+            </tr>
+            <tr>
+              <td><code>AbilityCastTimeData.get_TotalCastTime</code></td>
+              <td><code>0x187bf8b00</code></td>
+              <td><code>vrising_sim::abilities</code></td>
+              <td><span class="badge-ok">1:1 Verified</span></td>
+            </tr>
+            <tr>
+              <td><code>CastleHeartHelpers.GetClaimReason</code> / <code>CanClaim</code></td>
+              <td><code>0x18825b030</code> / <code>0x18825b230</code></td>
+              <td><code>vrising_sim::castle</code></td>
+              <td><span class="badge-ok">1:1 Verified</span></td>
+            </tr>
+            <tr>
+              <td><code>AbilityBarParent</code> / <code>HealthBarHUDComponent</code> / <code>InteractSystemHUD</code></td>
+              <td><code>0x187f98740</code> / <code>0x1882c8da0</code> / <code>0x187f87500</code></td>
+              <td><code>vrising_client::hud</code> + <code>ui_canvas</code></td>
+              <td><span class="badge-ok">1:1 Verified</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="run">
+      <div class="section-head">
+        <h2>Quick Start &amp; Interactive Controls</h2>
+        <p>Requires a local Steam installation of V Rising for original UnityFS/DOTSBIN content archives (no copyrighted game assets are committed).</p>
+      </div>
+      <pre class="code-box"><code>git clone https://github.com/LakoMoor/vrising-rs.git
+cd vrising-rs
+cargo test --workspace
+cargo run --release --bin vrising-client -- --play</code></pre>
+      <div class="keys-grid">
+        <div class="key-item"><kbd>WASD</kbd> Move Vampire / Wolf</div>
+        <div class="key-item"><kbd>LMB</kbd> Cast Shadowbolt / Click UI</div>
+        <div class="key-item"><kbd>Space</kbd> Veil of Blood Dash</div>
+        <div class="key-item"><kbd>V</kbd> Wolf Form (1.45× Speed)</div>
+        <div class="key-item"><kbd>B</kbd> Place 3D Castle Heart</div>
+        <div class="key-item"><kbd>Tab</kbd> Vampire Inventory</div>
+        <div class="key-item"><kbd>J</kbd> Blood Spellbook</div>
+        <div class="key-item"><kbd>K</kbd> V Blood Boss Tracker</div>
+        <div class="key-item"><kbd>M</kbd> World Map (Vardoran)</div>
+        <div class="key-item"><kbd>H</kbd> Castle Heart Menu</div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <p>
+      <strong>vrising-rs</strong> — Clean-slate 1:1 Rust port of V Rising •
+      <a href="https://github.com/LakoMoor/vrising-rs" target="_blank" rel="noreferrer">github.com/LakoMoor/vrising-rs</a>
+    </p>
+    <p style="margin-top:6px; font-size:0.78rem;">
+      Educational reverse-engineering &amp; engine reconstruction project. All original V Rising trademarks and assets belong to Stunlock Studios.
+    </p>
+  </footer>
+
+  <div class="lightbox" id="lightbox" onclick="closeLightbox()">
+    <img id="lightboxImg" src="" alt="Full-size preview" />
+  </div>
+
+  <script>
+    function openLightbox(src) {
+      const lb = document.getElementById('lightbox');
+      document.getElementById('lightboxImg').src = src;
+      lb.classList.add('open');
+    }
+    function closeLightbox() {
+      document.getElementById('lightbox').classList.remove('open');
+    }
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') closeLightbox();
+    });
+    function filterShots(cat, btn) {
+      document.querySelectorAll('.filter-btn').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      document.querySelectorAll('#galleryGrid .shot').forEach(el => {
+        const cats = el.getAttribute('data-cat') || '';
+        el.style.display = (cat === 'all' || cats.includes(cat)) ? '' : 'none';
+      });
+    }
+  </script>
+</body>
+</html>
