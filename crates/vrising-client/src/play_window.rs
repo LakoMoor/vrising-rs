@@ -24,7 +24,7 @@ use winit::{
     window::{Window, WindowId},
 };
 
-use crate::{enemies, hud, scene_loader, vampire};
+use crate::{enemies, hud, scene_loader, shadow_renderer, vampire};
 
 pub struct PlayConfig {
     pub data_dir: PathBuf,
@@ -36,6 +36,7 @@ pub struct PlayConfig {
 struct PlayState {
     window: Arc<Window>,
     renderer: Renderer,
+    shadow_ren: shadow_renderer::ShadowRenderer,
     world: scene_loader::LoadedWorld,
     vampire: vampire::VampireRig,
     wolf: enemies::EnemyRig,
@@ -57,6 +58,8 @@ struct PlayState {
     anim_t: f32,
     cast_cd: f32,
     dash_cd: f32,
+    show_inventory: bool,
+    show_castle: bool,
     last_frame: Instant,
     elapsed: f64,
 }
@@ -175,9 +178,12 @@ impl ApplicationHandler for App {
             ),
         ];
 
+        let shadow_ren =
+            shadow_renderer::ShadowRenderer::new(renderer.device(), renderer.surface_format());
         self.state = Some(PlayState {
             window,
             renderer,
+            shadow_ren,
             world,
             vampire,
             wolf,
@@ -214,6 +220,8 @@ impl ApplicationHandler for App {
             anim_t: 0.0,
             cast_cd: 0.0,
             dash_cd: 0.0,
+            show_inventory: false,
+            show_castle: false,
             last_frame: Instant::now(),
             elapsed: 0.0,
         });
@@ -285,7 +293,11 @@ impl ApplicationHandler for App {
                             s.player.position[2] += s.player.facing_yaw.cos() * 2.5;
                             s.dash_cd = 1.6;
                         }
-                        if code == KeyCode::KeyH {
+                        if code == KeyCode::Tab {
+                            s.show_inventory = !s.show_inventory;
+                        }
+                        if code == KeyCode::KeyH || code == KeyCode::KeyB {
+                            s.show_castle = !s.show_castle;
                             let ok = can_claim(&s.castle_heart, &CastleRaidSettings::default(), 1);
                             println!(
                                 "[play] CastleHeart claim check (0x18825b230): can_claim={ok}"
@@ -433,11 +445,16 @@ impl ApplicationHandler for App {
                 }
                 let _ = &s.trail_tex;
 
-                let enemy_bars = s
+                let enemy_meta = [
+                    ("CURSED WOLF", 32u32, 68u32, true),
+                    ("SKELETON MAGE", 36u32, 84u32, false),
+                ];
+                let enemies = s
                     .agents
                     .iter()
-                    .filter(|a| !a.health.is_dead)
-                    .filter_map(|a| {
+                    .enumerate()
+                    .filter(|(_, a)| !a.health.is_dead)
+                    .filter_map(|(idx, a)| {
                         let head = [
                             a.body.position[0],
                             a.body.position[1] + 2.35,
@@ -445,27 +462,107 @@ impl ApplicationHandler for App {
                         ];
                         let (sx, sy) =
                             hud::project_world_to_screen(&uniforms.view_proj, head, w, h)?;
-                        Some((sx, sy, a.health.value / a.health.max_health.max(1.0)))
+                        let (ename, lv, bq, is_beast) = enemy_meta[idx % enemy_meta.len()];
+                        Some(hud::EnemyNameplate {
+                            screen_x: sx,
+                            screen_y: sy,
+                            hp_frac: a.health.value / a.health.max_health.max(1.0),
+                            name: ename.to_owned(),
+                            level: lv,
+                            blood_quality: bq,
+                            is_beast,
+                            rel_xz: [
+                                a.body.position[0] - s.player.position[0],
+                                a.body.position[2] - s.player.position[2],
+                            ],
+                        })
                     })
                     .collect();
                 let mut cds = [0.0f32; 8];
-                cds[1] = (s.cast_cd / 0.8).clamp(0.0, 1.0);
-                cds[2] = (s.dash_cd / 1.6).clamp(0.0, 1.0);
+                let mut cd_secs = [0.0f32; 8];
+                cds[2] = (s.cast_cd / 0.8).clamp(0.0, 1.0);
+                cd_secs[2] = s.cast_cd.max(0.0);
+                cds[3] = (s.dash_cd / 1.6).clamp(0.0, 1.0);
+                cd_secs[3] = s.dash_cd.max(0.0);
+                let is_day = s.cycle.time_of_day() == TimeOfDay::Day;
+                let day_progress = s.cycle.time_since_midnight() / s.cycle.day_duration_in_seconds;
+                let hrs = (day_progress * 24.0).floor() as u32 % 24;
+                let mins = ((day_progress * 24.0 * 60.0).floor() as u32) % 60;
+                let time_label = format!(
+                    "{hrs:02}:{mins:02} {}",
+                    if is_day { "DAY" } else { "NIGHT" }
+                );
+                let claim_ok = can_claim(&s.castle_heart, &CastleRaidSettings::default(), 1);
                 let hud_state = hud::HudFrameState {
                     width: w,
                     height: h,
-                    player_hp_frac: 0.94,
-                    blood_frac: 0.80,
-                    is_day: s.cycle.time_of_day() == TimeOfDay::Day,
-                    day_progress: s.cycle.time_since_midnight() / s.cycle.day_duration_in_seconds,
+                    player_hp: 334.0,
+                    player_max_hp: 350.0,
+                    blood_frac: (0.85 - (s.elapsed as f32 * 0.002)).clamp(0.2, 0.95),
+                    blood_quality: 92,
+                    is_day,
+                    day_progress,
+                    time_label,
                     cooldowns: cds,
-                    enemy_bars,
+                    cooldown_secs: cd_secs,
+                    cast_progress: if s.cast_cd > 0.55 {
+                        (0.8 - s.cast_cd) / 0.25
+                    } else {
+                        0.0
+                    },
+                    cast_label: "SHADOWBOLT".into(),
+                    enemies,
+                    show_inventory: s.show_inventory,
+                    show_castle: s.show_castle,
+                    castle_status: if claim_ok {
+                        "CLAIMABLE (LVL 2)".into()
+                    } else {
+                        "OWNED (LVL 2)".into()
+                    },
+                    gear_level: 34,
+                    phys_power: 28.5,
+                    spell_power: 36.0,
                 };
-                let rects = s.hud.build_rects(&hud_state);
-                let overlays = s.hud.overlay_draws(&rects, hud_state.is_day);
+                let built = s.hud.build(&hud_state);
+                let ui_layers = built.layers(&s.hud);
+                let focus = [
+                    s.player.position[0],
+                    s.player.position[1] + 1.0,
+                    s.player.position[2],
+                ];
+                let light_vp =
+                    shadow_renderer::build_light_view_proj(focus, uniforms.light_dir, 24.0);
+                let fog_color = if is_day {
+                    [0.14, 0.17, 0.21, 0.011]
+                } else {
+                    [0.05, 0.07, 0.12, 0.018]
+                };
+                let s_frame = shadow_renderer::ShadowFrameUniforms {
+                    view_proj: uniforms.view_proj,
+                    light_view_proj: light_vp,
+                    camera_pos: uniforms.camera_pos,
+                    light_dir: uniforms.light_dir,
+                    ambient: uniforms.ambient,
+                    fog_color,
+                };
+                let view = s.shadow_ren.render_to_texture_ui(
+                    s.renderer.device(),
+                    s.renderer.queue(),
+                    w,
+                    h,
+                    &s_frame,
+                    &draws,
+                    &ui_layers,
+                );
+                let full_rect = [[0.0, 0.0, w as f32, h as f32]];
+                let blit = [rrising_render::overlay::OverlayDraw {
+                    texture: &view,
+                    rects: &full_rect,
+                    uv: [0.0, 0.0, 1.0, 1.0],
+                }];
                 let _ = s
                     .renderer
-                    .render_surface_with_overlay(&uniforms, &draws, &overlays);
+                    .render_surface_with_overlay(&uniforms, &[], &blit);
                 s.window.request_redraw();
             }
             _ => {}

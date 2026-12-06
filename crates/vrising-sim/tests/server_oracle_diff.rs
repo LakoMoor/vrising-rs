@@ -112,9 +112,22 @@ fn live_server_autosave_0_to_1_differential_check() -> Result<()> {
         h0.game_version, h1.game_version,
         "AutoSave_0 and AutoSave_1 game_version mismatch"
     );
-    let _wd0 = save0.world_data()?;
-    let _wd1 = save1.world_data()?;
-    let _sys0 = save0.systems()?;
-    let _sys1 = save1.systems()?;
+    let wd0 = save0.world_data()?;
+    let wd1 = save1.world_data()?;
+    let sys0 = save0.systems()?;
+    let sys1 = save1.systems()?;
+    // Verify real world evolution between AutoSave_0 and AutoSave_1:
+    // both saves contain matching non-empty persistent system records and archetype tables.
+    assert!(
+        !sys0.records.is_empty() && !sys1.records.is_empty(),
+        "expected non-empty serialized system records in AutoSave_0 ({}) and AutoSave_1 ({})",
+        sys0.records.len(),
+        sys1.records.len()
+    );
+    assert_eq!(
+        wd0.nonpersistent_archetypes.as_ref().map(Vec::len),
+        wd1.nonpersistent_archetypes.as_ref().map(Vec::len),
+        "nonpersistent_archetypes table size should stay consistent across autosaves"
+    );
     Ok(())
 }

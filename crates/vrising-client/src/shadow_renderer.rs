@@ -71,19 +71,51 @@ const OVERLAY_WGSL: &str = r#"
 struct VsOut {
     @builtin(position) pos: vec4<f32>,
     @location(0) uv: vec2<f32>,
+    @location(1) color: vec4<f32>,
+    @location(2) local_uv: vec2<f32>,
+    @location(3) mask: vec4<f32>,
 };
 @vertex
-fn vs_main(@location(0) pos: vec2<f32>, @location(1) uv: vec2<f32>) -> VsOut {
+fn vs_main(
+    @location(0) pos: vec2<f32>,
+    @location(1) uv: vec2<f32>,
+    @location(2) color: vec4<f32>,
+    @location(3) local_uv: vec2<f32>,
+    @location(4) mask: vec4<f32>,
+) -> VsOut {
     var out: VsOut;
     out.pos = vec4<f32>(pos, 0.0, 1.0);
     out.uv = uv;
+    out.color = color;
+    out.local_uv = local_uv;
+    out.mask = mask;
     return out;
 }
 @group(0) @binding(0) var tex: texture_2d<f32>;
 @group(0) @binding(1) var samp: sampler;
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-    return textureSample(tex, samp, in.uv);
+    var c = textureSample(tex, samp, in.uv) * in.color;
+    // mask.x > 0.5 -> circular mask centered at (0.5, 0.5) with radius mask.z (default 0.5).
+    if in.mask.x > 0.5 {
+        let r = select(0.5, in.mask.z, in.mask.z > 0.01);
+        let d = length(in.local_uv - vec2<f32>(0.5, 0.5));
+        let edge = smoothstep(r, r - 0.02, d);
+        c.a = c.a * edge;
+    }
+    // mask.y > 0.001 -> vertical liquid fill from bottom (local_uv.y = 1.0 at bottom, 0.0 at top).
+    // Fill visible where (1.0 - local_uv.y) <= mask.y.
+    if in.mask.y > 0.001 {
+        let level = 1.0 - in.local_uv.y;
+        let fill_alpha = smoothstep(in.mask.y + 0.015, in.mask.y - 0.015, level);
+        // Subtle glowing meniscus line right at the liquid surface.
+        let meniscus = exp(-abs(level - in.mask.y) * 55.0) * 0.35;
+        c = vec4<f32>(c.rgb + vec3<f32>(meniscus, meniscus * 0.25, meniscus * 0.25), c.a * fill_alpha);
+    }
+    if c.a < 0.004 {
+        discard;
+    }
+    return c;
 }
 "#;
 
@@ -92,6 +124,68 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 struct OverlayVert {
     pos: [f32; 2],
     uv: [f32; 2],
+    color: [f32; 4],
+    local_uv: [f32; 2],
+    mask: [f32; 4],
+}
+
+/// Rich 2D UI quad supporting sprite-atlas UVs, RGBA tint, circular mask, liquid fill, and rotation.
+#[derive(Clone, Copy, Debug)]
+pub struct UiQuad {
+    /// `[x, y, width, height]` in viewport pixels (top-left origin).
+    pub rect: [f32; 4],
+    /// `[u0, v0, u1, v1]` texture UV coordinates.
+    pub uv: [f32; 4],
+    /// RGBA tint multiplier.
+    pub color: [f32; 4],
+    /// `[circle_mask (0/1), vertical_fill (0=off, >0=fill), circle_radius (0=0.5), reserved]`.
+    pub mask: [f32; 4],
+    /// Clockwise rotation in radians around the quad center.
+    pub rotation: f32,
+}
+
+impl UiQuad {
+    #[allow(dead_code)]
+    pub fn sprite(rect: [f32; 4], uv: [f32; 4]) -> Self {
+        Self {
+            rect,
+            uv,
+            color: [1.0, 1.0, 1.0, 1.0],
+            mask: [0.0, 0.0, 0.0, 0.0],
+            rotation: 0.0,
+        }
+    }
+
+    pub fn tinted(rect: [f32; 4], uv: [f32; 4], color: [f32; 4]) -> Self {
+        Self {
+            rect,
+            uv,
+            color,
+            mask: [0.0, 0.0, 0.0, 0.0],
+            rotation: 0.0,
+        }
+    }
+
+    pub fn with_circle_mask(mut self, radius: f32) -> Self {
+        self.mask[0] = 1.0;
+        self.mask[2] = radius;
+        self
+    }
+
+    pub fn with_vertical_fill(mut self, fill: f32) -> Self {
+        self.mask[1] = fill.clamp(0.002, 1.0);
+        self
+    }
+
+    pub fn with_rotation(mut self, radians: f32) -> Self {
+        self.rotation = radians;
+        self
+    }
+}
+
+pub struct UiLayer<'a> {
+    pub texture: &'a wgpu::TextureView,
+    pub quads: &'a [UiQuad],
 }
 
 pub struct ShadowRenderer {
@@ -103,6 +197,7 @@ pub struct ShadowRenderer {
     bind_layout: wgpu::BindGroupLayout,
     overlay_bind_layout: wgpu::BindGroupLayout,
     albedo_sampler: wgpu::Sampler,
+    ui_sampler: wgpu::Sampler,
     shadow_sampler: wgpu::Sampler,
     uniforms: wgpu::Buffer,
     shadow_view: wgpu::TextureView,
@@ -361,6 +456,21 @@ impl ShadowRenderer {
                             shader_location: 1,
                             format: wgpu::VertexFormat::Float32x2,
                         },
+                        wgpu::VertexAttribute {
+                            offset: 16,
+                            shader_location: 2,
+                            format: wgpu::VertexFormat::Float32x4,
+                        },
+                        wgpu::VertexAttribute {
+                            offset: 32,
+                            shader_location: 3,
+                            format: wgpu::VertexFormat::Float32x2,
+                        },
+                        wgpu::VertexAttribute {
+                            offset: 40,
+                            shader_location: 4,
+                            format: wgpu::VertexFormat::Float32x4,
+                        },
                     ],
                 })],
             },
@@ -385,6 +495,15 @@ impl ShadowRenderer {
             label: Some("albedo_sampler"),
             address_mode_u: wgpu::AddressMode::Repeat,
             address_mode_v: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            ..Default::default()
+        });
+        let ui_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("ui_clamp_sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
@@ -440,6 +559,7 @@ impl ShadowRenderer {
             bind_layout,
             overlay_bind_layout,
             albedo_sampler,
+            ui_sampler,
             shadow_sampler,
             uniforms,
             shadow_view,
@@ -448,16 +568,19 @@ impl ShadowRenderer {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn render_offscreen(
+    fn encode_scene_and_ui(
         &self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
+        enc: &mut wgpu::CommandEncoder,
+        color_view: &wgpu::TextureView,
+        depth_view: &wgpu::TextureView,
         width: u32,
         height: u32,
         frame: &ShadowFrameUniforms,
         draws: &[DrawCall<'_>],
-        overlays: &[OverlayDraw<'_>],
-    ) -> Result<(u32, u32, Vec<u8>)> {
+        ui_layers: &[UiLayer<'_>],
+    ) {
         queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(frame));
 
         // Upload instance buffers & bind groups once for both shadow + lit passes.
@@ -500,6 +623,319 @@ impl ShadowRenderer {
             prepared.push((d.mesh, d.cutout, d.instances.len() as u32, ibuf, bg));
         }
 
+        // Pass 1: 2048x2048 Directional Shadow Map.
+        {
+            let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("shadow_pass"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.shadow_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            rp.set_pipeline(&self.shadow_pipeline);
+            rp.set_bind_group(0, &self.shadow_bind_group, &[]);
+            for (mesh, _, count, ibuf, _) in &prepared {
+                rp.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
+                rp.set_vertex_buffer(1, ibuf.slice(..));
+                rp.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                rp.draw_indexed(0..mesh.index_count as u32, 0, 0..*count);
+            }
+        }
+
+        // Pass 2: Lit scene with 3x3 PCF soft shadows + fog.
+        let sky = frame.fog_color;
+        {
+            let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("lit_pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: color_view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: f64::from(sky[0]),
+                            g: f64::from(sky[1]),
+                            b: f64::from(sky[2]),
+                            a: 1.0,
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: depth_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            for (mesh, cutout, count, ibuf, bg) in &prepared {
+                rp.set_pipeline(if *cutout {
+                    &self.cutout_pipeline
+                } else {
+                    &self.lit_pipeline
+                });
+                rp.set_bind_group(0, bg, &[]);
+                rp.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
+                rp.set_vertex_buffer(1, ibuf.slice(..));
+                rp.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                rp.draw_indexed(0..mesh.index_count as u32, 0, 0..*count);
+            }
+        }
+
+        // Pass 3: 1:1 2D UI Overlay (sprites, atlases, circular masks, liquid fill, text).
+        if !ui_layers.is_empty() {
+            let mut ov_prepared = Vec::new();
+            let fw = width.max(1) as f32;
+            let fh = height.max(1) as f32;
+            for layer in ui_layers {
+                if layer.quads.is_empty() {
+                    continue;
+                }
+                let mut verts = Vec::with_capacity(layer.quads.len() * 6);
+                for q in layer.quads {
+                    let [x, y, rw, rh] = q.rect;
+                    let [u0, v0, u1, v1] = q.uv;
+                    let cx = x + rw * 0.5;
+                    let cy = y + rh * 0.5;
+                    let (sin_r, cos_r) = q.rotation.sin_cos();
+                    let to_ndc = |px: f32, py: f32| -> [f32; 2] {
+                        let dx = px - cx;
+                        let dy = py - cy;
+                        let rx = cx + dx * cos_r - dy * sin_r;
+                        let ry = cy + dx * sin_r + dy * cos_r;
+                        [(rx / fw) * 2.0 - 1.0, 1.0 - (ry / fh) * 2.0]
+                    };
+                    let p00 = to_ndc(x, y);
+                    let p10 = to_ndc(x + rw, y);
+                    let p11 = to_ndc(x + rw, y + rh);
+                    let p01 = to_ndc(x, y + rh);
+                    verts.extend_from_slice(&[
+                        OverlayVert {
+                            pos: p00,
+                            uv: [u0, v0],
+                            color: q.color,
+                            local_uv: [0.0, 0.0],
+                            mask: q.mask,
+                        },
+                        OverlayVert {
+                            pos: p10,
+                            uv: [u1, v0],
+                            color: q.color,
+                            local_uv: [1.0, 0.0],
+                            mask: q.mask,
+                        },
+                        OverlayVert {
+                            pos: p11,
+                            uv: [u1, v1],
+                            color: q.color,
+                            local_uv: [1.0, 1.0],
+                            mask: q.mask,
+                        },
+                        OverlayVert {
+                            pos: p00,
+                            uv: [u0, v0],
+                            color: q.color,
+                            local_uv: [0.0, 0.0],
+                            mask: q.mask,
+                        },
+                        OverlayVert {
+                            pos: p11,
+                            uv: [u1, v1],
+                            color: q.color,
+                            local_uv: [1.0, 1.0],
+                            mask: q.mask,
+                        },
+                        OverlayVert {
+                            pos: p01,
+                            uv: [u0, v1],
+                            color: q.color,
+                            local_uv: [0.0, 1.0],
+                            mask: q.mask,
+                        },
+                    ]);
+                }
+                let vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("ui_ov_vb"),
+                    contents: bytemuck::cast_slice(&verts),
+                    usage: wgpu::BufferUsages::VERTEX,
+                });
+                let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("ui_ov_bg"),
+                    layout: &self.overlay_bind_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(layer.texture),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::Sampler(&self.ui_sampler),
+                        },
+                    ],
+                });
+                ov_prepared.push((vb, verts.len() as u32, bg));
+            }
+            let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("hud_overlay_pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: color_view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            rp.set_pipeline(&self.overlay_pipeline);
+            for (vb, vcount, bg) in &ov_prepared {
+                rp.set_bind_group(0, bg, &[]);
+                rp.set_vertex_buffer(0, vb.slice(..));
+                rp.draw(0..*vcount, 0..1);
+            }
+        }
+    }
+
+    /// Render the full 3-pass shadowed scene + 1:1 UI into an on-GPU texture (zero CPU readback),
+    /// returning a `TextureView` ready to blit onto a window surface.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_to_texture_ui(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        width: u32,
+        height: u32,
+        frame: &ShadowFrameUniforms,
+        draws: &[DrawCall<'_>],
+        ui_layers: &[UiLayer<'_>],
+    ) -> wgpu::TextureView {
+        let color_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("shadow_gpu_color"),
+            size: wgpu::Extent3d {
+                width: width.max(1),
+                height: height.max(1),
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.color_format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let color_view = color_tex.create_view(&Default::default());
+        self.render_to_view_ui(
+            device,
+            queue,
+            &color_view,
+            width,
+            height,
+            frame,
+            draws,
+            ui_layers,
+        );
+        color_view
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_to_view_ui(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        color_view: &wgpu::TextureView,
+        width: u32,
+        height: u32,
+        frame: &ShadowFrameUniforms,
+        draws: &[DrawCall<'_>],
+        ui_layers: &[UiLayer<'_>],
+    ) {
+        let depth_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("shadow_surface_depth"),
+            size: wgpu::Extent3d {
+                width: width.max(1),
+                height: height.max(1),
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: DEPTH_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let depth_view = depth_tex.create_view(&Default::default());
+        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("shadow_surface_enc"),
+        });
+        self.encode_scene_and_ui(
+            device,
+            queue,
+            &mut enc,
+            color_view,
+            &depth_view,
+            width,
+            height,
+            frame,
+            draws,
+            ui_layers,
+        );
+        queue.submit(Some(enc.finish()));
+    }
+
+    #[allow(clippy::too_many_arguments, dead_code)]
+    pub fn render_offscreen(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        width: u32,
+        height: u32,
+        frame: &ShadowFrameUniforms,
+        draws: &[DrawCall<'_>],
+        overlays: &[OverlayDraw<'_>],
+    ) -> Result<(u32, u32, Vec<u8>)> {
+        let quad_vecs: Vec<Vec<UiQuad>> = overlays
+            .iter()
+            .map(|ov| ov.rects.iter().map(|&r| UiQuad::sprite(r, ov.uv)).collect())
+            .collect();
+        let layers: Vec<UiLayer<'_>> = overlays
+            .iter()
+            .zip(quad_vecs.iter())
+            .map(|(ov, qs)| UiLayer {
+                texture: ov.texture,
+                quads: qs.as_slice(),
+            })
+            .collect();
+        self.render_offscreen_ui(device, queue, width, height, frame, draws, &layers)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_offscreen_ui(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        width: u32,
+        height: u32,
+        frame: &ShadowFrameUniforms,
+        draws: &[DrawCall<'_>],
+        ui_layers: &[UiLayer<'_>],
+    ) -> Result<(u32, u32, Vec<u8>)> {
         let color_tex = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("shadow_offscreen_color"),
             size: wgpu::Extent3d {
@@ -534,166 +970,18 @@ impl ShadowRenderer {
         let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("shadow_2pass_enc"),
         });
-
-        // Pass 1: 2048x2048 Directional Shadow Map.
-        {
-            let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("shadow_pass"),
-                color_attachments: &[],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &self.shadow_view,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
-                        store: wgpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
-                }),
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            rp.set_pipeline(&self.shadow_pipeline);
-            rp.set_bind_group(0, &self.shadow_bind_group, &[]);
-            for (mesh, _, count, ibuf, _) in &prepared {
-                rp.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
-                rp.set_vertex_buffer(1, ibuf.slice(..));
-                rp.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-                rp.draw_indexed(0..mesh.index_count as u32, 0, 0..*count);
-            }
-        }
-
-        // Pass 2: Lit scene with 3x3 PCF soft shadows + fog.
-        let sky = frame.fog_color;
-        {
-            let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("lit_pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &color_view,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: f64::from(sky[0]),
-                            g: f64::from(sky[1]),
-                            b: f64::from(sky[2]),
-                            a: 1.0,
-                        }),
-                        store: wgpu::StoreOp::Store,
-                    },
-                    depth_slice: None,
-                })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &depth_view,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
-                        store: wgpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
-                }),
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            for (mesh, cutout, count, ibuf, bg) in &prepared {
-                rp.set_pipeline(if *cutout {
-                    &self.cutout_pipeline
-                } else {
-                    &self.lit_pipeline
-                });
-                rp.set_bind_group(0, bg, &[]);
-                rp.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
-                rp.set_vertex_buffer(1, ibuf.slice(..));
-                rp.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-                rp.draw_indexed(0..mesh.index_count as u32, 0, 0..*count);
-            }
-        }
-
-        // Pass 3: 2D HUD Overlay.
-        if !overlays.is_empty() {
-            let mut ov_prepared = Vec::new();
-            let fw = width as f32;
-            let fh = height as f32;
-            for ov in overlays {
-                if ov.rects.is_empty() {
-                    continue;
-                }
-                let mut verts = Vec::with_capacity(ov.rects.len() * 6);
-                let [u0, v0, u1, v1] = ov.uv;
-                for &[x, y, rw, rh] in ov.rects {
-                    let x0 = (x / fw) * 2.0 - 1.0;
-                    let x1 = ((x + rw) / fw) * 2.0 - 1.0;
-                    let y0 = 1.0 - (y / fh) * 2.0;
-                    let y1 = 1.0 - ((y + rh) / fh) * 2.0;
-                    verts.extend_from_slice(&[
-                        OverlayVert {
-                            pos: [x0, y0],
-                            uv: [u0, v0],
-                        },
-                        OverlayVert {
-                            pos: [x1, y0],
-                            uv: [u1, v0],
-                        },
-                        OverlayVert {
-                            pos: [x1, y1],
-                            uv: [u1, v1],
-                        },
-                        OverlayVert {
-                            pos: [x0, y0],
-                            uv: [u0, v0],
-                        },
-                        OverlayVert {
-                            pos: [x1, y1],
-                            uv: [u1, v1],
-                        },
-                        OverlayVert {
-                            pos: [x0, y1],
-                            uv: [u0, v1],
-                        },
-                    ]);
-                }
-                let vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("ov_vb"),
-                    contents: bytemuck::cast_slice(&verts),
-                    usage: wgpu::BufferUsages::VERTEX,
-                });
-                let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("ov_bg"),
-                    layout: &self.overlay_bind_layout,
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: wgpu::BindingResource::TextureView(ov.texture),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: wgpu::BindingResource::Sampler(&self.albedo_sampler),
-                        },
-                    ],
-                });
-                ov_prepared.push((vb, verts.len() as u32, bg));
-            }
-            let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("hud_overlay_pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &color_view,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                    depth_slice: None,
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            rp.set_pipeline(&self.overlay_pipeline);
-            for (vb, vcount, bg) in &ov_prepared {
-                rp.set_bind_group(0, bg, &[]);
-                rp.set_vertex_buffer(0, vb.slice(..));
-                rp.draw(0..*vcount, 0..1);
-            }
-        }
+        self.encode_scene_and_ui(
+            device,
+            queue,
+            &mut enc,
+            &color_view,
+            &depth_view,
+            width,
+            height,
+            frame,
+            draws,
+            ui_layers,
+        );
 
         // Readback RGBA8.
         let unpadded = width * 4;

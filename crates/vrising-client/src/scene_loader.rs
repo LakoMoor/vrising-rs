@@ -542,7 +542,7 @@ pub fn load_world_chunk(
     let mut blocked_tiles = 0usize;
     let mut height_tiles = 0usize;
     let mut tile_cat = TileTemplateCatalog::default();
-    let mut ingest_tiles = |sf: &SceneFile, ly: &TypeLayouts| {
+    let mut ingest_tiles = |sf: &SceneFile, ly: &TypeLayouts| -> usize {
         if let Ok((flags, heights)) = tile_cat.collect_scene_collision_and_heights(sf, ly) {
             for (tile, bits) in flags {
                 collision.insert_flags(tile, bits);
@@ -555,23 +555,46 @@ pub fn load_world_chunk(
                 height_tiles += 1;
             }
         }
+        blocked_tiles
     };
-    ingest_tiles(&scene, &layouts);
-    // Also ingest server-side TileBlobs for the same scene GUID if present.
+    let mut cur_blocked = ingest_tiles(&scene, &layouts);
+    // Also ingest server-side TileBlobs for the same scene GUID (and nearby server tile scenes
+    // when the primary visual chunk does not embed dense server TileBlobs).
     let server_scenes = Path::new(
         r"e:\Games\steamapps\common\VRising\VRising_Server\VRisingServer_Data\StreamingAssets\EntityScenes",
     );
     let server_layouts_path = std::env::temp_dir().join("rrising-server-type-layouts.json");
-    if let (Some(fname), Ok(srv_bytes)) =
-        (scene_path.file_name(), std::fs::read(&server_layouts_path))
-    {
-        if let Ok(srv_layouts) = TypeLayouts::from_server_json(&srv_bytes) {
-            let srv_scene_path = server_scenes.join(fname);
-            if let Ok(srv_sf) = SceneFile::open(&srv_scene_path) {
-                ingest_tiles(&srv_sf, &srv_layouts);
+    let srv_layouts_opt = std::fs::read(&server_layouts_path)
+        .ok()
+        .and_then(|b| TypeLayouts::from_server_json(&b).ok());
+    let tile_layouts = srv_layouts_opt.as_ref().unwrap_or(&layouts);
+    if let Some(fname) = scene_path.file_name() {
+        let srv_scene_path = server_scenes.join(fname);
+        if let Ok(srv_sf) = SceneFile::open(&srv_scene_path) {
+            cur_blocked = ingest_tiles(&srv_sf, tile_layouts);
+        }
+    }
+    if cur_blocked == 0 {
+        if let Ok(entries) = std::fs::read_dir(server_scenes) {
+            let mut scanned = 0usize;
+            for ent in entries.flatten() {
+                let p = ent.path();
+                if p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.ends_with(".0.entities"))
+                {
+                    if let Ok(srv_sf) = SceneFile::open(&p) {
+                        cur_blocked = ingest_tiles(&srv_sf, tile_layouts);
+                        scanned += 1;
+                    }
+                    if cur_blocked >= 2_000 || scanned >= 40 {
+                        break;
+                    }
+                }
             }
         }
     }
+    drop(ingest_tiles);
     log::info!("ingested {blocked_tiles} blocked tiles and {height_tiles} height samples");
 
     // Optional visual overlay of 1:1 Ghidra `TileCollisionMap` blocked tiles.

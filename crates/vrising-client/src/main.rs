@@ -6,6 +6,8 @@ mod hud;
 mod play_window;
 mod scene_loader;
 mod shadow_renderer;
+mod ui_canvas;
+mod ui_font;
 mod vampire;
 
 use std::path::{Path, PathBuf};
@@ -37,6 +39,8 @@ struct Args {
     frames: usize,
     collision_overlay: bool,
     scan_assets: bool,
+    dump_ui: bool,
+    show_menus: bool,
     play: bool,
     time_of_day_seconds: f64,
 }
@@ -59,6 +63,8 @@ fn parse_args() -> Result<Args> {
     let mut frames = 36usize;
     let mut collision_overlay = false;
     let mut scan_assets = false;
+    let mut dump_ui = false;
+    let mut show_menus = false;
     let mut play = false;
     let mut time_of_day_seconds = 560.0f64; // bright midday by default
 
@@ -97,6 +103,8 @@ fn parse_args() -> Result<Args> {
             "--frames" => frames = it.next().context("--frames")?.parse()?,
             "--collision-overlay" => collision_overlay = true,
             "--scan-assets" => scan_assets = true,
+            "--dump-ui" => dump_ui = true,
+            "--show-menus" => show_menus = true,
             "--play" => play = true,
             "--time" => time_of_day_seconds = it.next().context("--time")?.parse()?,
             other => anyhow::bail!("unknown argument: {other}"),
@@ -118,6 +126,8 @@ fn parse_args() -> Result<Args> {
         frames,
         collision_overlay,
         scan_assets,
+        dump_ui,
+        show_menus,
         play,
         time_of_day_seconds,
     })
@@ -196,6 +206,10 @@ fn main() -> Result<()> {
     );
 
     let neutral = renderer.neutral_view();
+    if args.dump_ui {
+        ui_canvas::dump_ui_catalog(&world.content)?;
+        return Ok(());
+    }
     if args.scan_assets {
         let player = world.content.player();
         let mut found_enemies = 0usize;
@@ -639,11 +653,16 @@ fn main() -> Result<()> {
                 fog_color,
             };
 
-            // Project living enemies into 2D screen-space for real V Rising 2D HP bars!
-            let enemy_bars: Vec<(f32, f32, f32)> = agents
+            // Project living enemies into 2D screen-space for 1:1 V Rising Nameplates & Minimap blips!
+            let enemy_meta = [
+                ("CURSED WOLF", 32u32, 68u32, true),
+                ("SKELETON MAGE", 36u32, 84u32, false),
+            ];
+            let enemies: Vec<hud::EnemyNameplate> = agents
                 .iter()
-                .filter(|a| !a.health.is_dead)
-                .filter_map(|a| {
+                .enumerate()
+                .filter(|(_, a)| !a.health.is_dead)
+                .filter_map(|(idx, a)| {
                     let head = [
                         a.body.position[0],
                         a.body.position[1] + 2.35,
@@ -655,35 +674,78 @@ fn main() -> Result<()> {
                         args.width,
                         args.height,
                     )?;
-                    Some((sx, sy, a.health.value / a.health.max_health.max(1.0)))
+                    let (ename, lv, bq, is_beast) = enemy_meta[idx % enemy_meta.len()];
+                    Some(hud::EnemyNameplate {
+                        screen_x: sx,
+                        screen_y: sy,
+                        hp_frac: a.health.value / a.health.max_health.max(1.0),
+                        name: ename.to_owned(),
+                        level: lv,
+                        blood_quality: bq,
+                        is_beast,
+                        rel_xz: [
+                            a.body.position[0] - player.position[0],
+                            a.body.position[2] - player.position[2],
+                        ],
+                    })
                 })
                 .collect();
+
             let mut cooldowns = [0.0f32; 8];
+            let mut cooldown_secs = [0.0f32; 8];
+            let mut cast_progress = 0.0f32;
+            let mut cast_label = String::new();
             if let Some(cf) = last_cast_frame {
-                let elapsed = (i - cf) as f32 / 12.0;
-                cooldowns[1] = (1.0 - elapsed).clamp(0.0, 1.0);
+                let df = i.saturating_sub(cf);
+                if df < 4 {
+                    cast_progress = (df as f32 + 1.0) / 4.0;
+                    cast_label = format!("SHADOWBOLT {:.1}S", (4 - df) as f32 * 0.15);
+                }
+                let elapsed = df as f32 / 14.0;
+                cooldowns[2] = (1.0 - elapsed).clamp(0.0, 1.0);
+                cooldown_secs[2] = (cooldowns[2] * 3.5).max(0.0);
             }
+            let day_progress = cycle.time_since_midnight() / cycle.day_duration_in_seconds;
+            let hrs = (day_progress * 24.0).floor() as u32 % 24;
+            let mins = ((day_progress * 24.0 * 60.0).floor() as u32) % 60;
+            let time_label = format!(
+                "{hrs:02}:{mins:02} {}",
+                if is_day { "DAY" } else { "NIGHT" }
+            );
+            let blood_frac = (0.88 - i as f32 * 0.004).clamp(0.35, 0.95);
             let hud_state = hud::HudFrameState {
                 width: args.width,
                 height: args.height,
-                player_hp_frac: 0.92,
-                blood_frac: 0.78,
+                player_hp: 328.0,
+                player_max_hp: 350.0,
+                blood_frac,
+                blood_quality: 92,
                 is_day,
-                day_progress: cycle.time_since_midnight() / cycle.day_duration_in_seconds,
+                day_progress,
+                time_label,
                 cooldowns,
-                enemy_bars,
+                cooldown_secs,
+                cast_progress,
+                cast_label,
+                enemies,
+                show_inventory: args.show_menus,
+                show_castle: args.show_menus,
+                castle_status: "CLAIMABLE (LVL 2)".into(),
+                gear_level: 34,
+                phys_power: 28.5,
+                spell_power: 36.0,
             };
-            let hud_rects = hud_assets.build_rects(&hud_state);
-            let overlays = hud_assets.overlay_draws(&hud_rects, hud_state.is_day);
+            let built_hud = hud_assets.build(&hud_state);
+            let ui_layers = built_hud.layers(&hud_assets);
 
-            let (w, h, rgba) = shadow_ren.render_offscreen(
+            let (w, h, rgba) = shadow_ren.render_offscreen_ui(
                 renderer.device(),
                 renderer.queue(),
                 args.width,
                 args.height,
                 &s_frame,
                 &frame_draws,
-                &overlays,
+                &ui_layers,
             )?;
             if let Some(dir) = &args.capture_combat_gif_dir {
                 save_png(&dir.join(format!("frame_{i:03}.png")), w, h, rgba.clone())?;

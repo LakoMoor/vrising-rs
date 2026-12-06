@@ -295,11 +295,10 @@ impl VampireRig {
                     };
                     let mut added_hair = false;
                     for source in hair_renderers.into_iter().filter(|r| {
-                        r.skin.is_none()
-                            && hair_scene
-                                .transform_of(r.game_object)
-                                .and_then(|id| hair_scene.path_below(id, attach_root))
-                                .is_some()
+                        hair_scene
+                            .transform_of(r.game_object)
+                            .and_then(|id| hair_scene.path_below(id, attach_root))
+                            .is_some()
                     }) {
                         let Ok(um) = content.read_mesh(&source.mesh) else {
                             continue;
