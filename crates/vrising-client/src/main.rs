@@ -1,7 +1,9 @@
 //! `vrising-client` — 1:1 visual client & deterministic PNG/GIF capture harness
 //! driven directly by `vrising-sim` and original V Rising UnityFS/DOTSBIN assets.
 
+mod enemies;
 mod hud;
+mod play_window;
 mod scene_loader;
 mod vampire;
 
@@ -33,6 +35,8 @@ struct Args {
     capture_combat_gif_dir: Option<PathBuf>,
     frames: usize,
     collision_overlay: bool,
+    scan_assets: bool,
+    play: bool,
     time_of_day_seconds: f64,
 }
 
@@ -53,6 +57,8 @@ fn parse_args() -> Result<Args> {
     let mut capture_combat_gif_dir = None;
     let mut frames = 36usize;
     let mut collision_overlay = false;
+    let mut scan_assets = false;
+    let mut play = false;
     let mut time_of_day_seconds = 560.0f64; // bright midday by default
 
     let mut it = std::env::args().skip(1);
@@ -89,6 +95,8 @@ fn parse_args() -> Result<Args> {
             }
             "--frames" => frames = it.next().context("--frames")?.parse()?,
             "--collision-overlay" => collision_overlay = true,
+            "--scan-assets" => scan_assets = true,
+            "--play" => play = true,
             "--time" => time_of_day_seconds = it.next().context("--time")?.parse()?,
             other => anyhow::bail!("unknown argument: {other}"),
         }
@@ -108,6 +116,8 @@ fn parse_args() -> Result<Args> {
         capture_combat_gif_dir,
         frames,
         collision_overlay,
+        scan_assets,
+        play,
         time_of_day_seconds,
     })
 }
@@ -157,6 +167,14 @@ fn save_png(path: &Path, w: u32, h: u32, rgba: Vec<u8>) -> Result<()> {
 fn main() -> Result<()> {
     env_logger::init();
     let args = parse_args()?;
+    if args.play {
+        return play_window::run_play_window(play_window::PlayConfig {
+            data_dir: args.data_dir,
+            tpk: args.tpk,
+            layouts: args.layouts,
+            scene: args.scene,
+        });
+    }
     let mut renderer = pollster::block_on(Renderer::new_offscreen(args.width, args.height))?;
     let world = scene_loader::load_world_chunk(
         &renderer,
@@ -175,6 +193,86 @@ fn main() -> Result<()> {
     );
 
     let neutral = renderer.neutral_view();
+    if args.scan_assets {
+        let player = world.content.player();
+        let mut found_enemies = 0usize;
+        let mut found_castle = 0usize;
+        for f in player.files.keys() {
+            if let Ok(sc) = unity_formats::scene::Scene::read(player, f) {
+                for go in sc.game_objects.values() {
+                    let n = &go.name;
+                    if found_enemies < 15
+                        && n.starts_with("HYB_")
+                        && (n.contains("Wolf")
+                            || n.contains("Skeleton")
+                            || n.contains("Bandit")
+                            || n.contains("Militia")
+                            || n.contains("Bear"))
+                    {
+                        println!("[scan] ENEMY file={f} name={n}");
+                        found_enemies += 1;
+                    }
+                    if found_castle < 10 && n.contains("CastleHeart") {
+                        println!("[scan] CASTLE file={f} name={n}");
+                        found_castle += 1;
+                    }
+                }
+            }
+            if found_enemies >= 15 && found_castle >= 10 {
+                break;
+            }
+        }
+        // Also inspect HybridEquipmentUser PPtrs on HYB_VampireMale_Prefab.
+        let v_file = "ae19a255904fd765632aa97a2d7c670c";
+        if let Ok(sc) = unity_formats::scene::Scene::read(player, v_file) {
+            if let Some(root) = sc
+                .game_objects
+                .values()
+                .find(|o| o.name == "HYB_VampireMale_Prefab")
+            {
+                for &pid in &root.components {
+                    let r = unity_formats::player::ObjRef {
+                        file: v_file.into(),
+                        path_id: pid,
+                    };
+                    if player.script_class(&r).ok().flatten().as_deref()
+                        == Some("ProjectM.HybridEquipmentUser")
+                    {
+                        if let Ok((_, payload)) = player.behaviour(&r) {
+                            for off in (0..payload.len().saturating_sub(12)).step_by(4) {
+                                let fid =
+                                    i32::from_le_bytes(payload[off..off + 4].try_into().unwrap());
+                                let ppid = i64::from_le_bytes(
+                                    payload[off + 4..off + 12].try_into().unwrap(),
+                                );
+                                if let Ok(Some(target)) = player.resolve_pptr(
+                                    v_file,
+                                    unity_formats::player::PPtr {
+                                        file_id: fid,
+                                        path_id: ppid,
+                                    },
+                                ) {
+                                    if let Ok((base, _)) = player.behaviour(&target) {
+                                        if let Some(mname) =
+                                            base.get("m_Name").and_then(|v| v.as_str())
+                                        {
+                                            if !mname.is_empty() {
+                                                println!(
+                                                    "[scan] EQUIP off={off} script={:?} name={mname} target={target:?}",
+                                                    player.script_class(&target).ok().flatten()
+                                                );
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return Ok(());
+    }
     let draws = world.draw_calls(&neutral);
     // Real open lush green valley at the foot of the Silverlight Mountain cliffs
     // (`c6d34432693f24046ae5916650cc70ef.0.entities`, matching `run_player_prototype.ps1`).
@@ -286,26 +384,73 @@ fn main() -> Result<()> {
 
     if args.capture_combat_png.is_some() || args.capture_combat_gif_dir.is_some() {
         let rig = vampire::VampireRig::load(&renderer, &world.content, 12)?;
+        let enemy_rig_0 = enemies::EnemyRig::load_hybrid(
+            &renderer,
+            &world.content,
+            "26bb1e5e7cea8a2979e5cf557a433ee5",
+            "HYB_CreatureWolf_Cursed01",
+            12,
+        )
+        .or_else(|_| {
+            enemies::EnemyRig::load_hybrid(
+                &renderer,
+                &world.content,
+                "0b362d5b24dcef25a1457a831816249d",
+                "HYB_CreatureWolf_Mutated",
+                12,
+            )
+        })?;
+        let enemy_rig_1 = enemies::EnemyRig::load_hybrid(
+            &renderer,
+            &world.content,
+            "14fc50d2b658363d9c30f4075bff3325",
+            "HYB_CreatureGhoul_SkeletonMage",
+            12,
+        )
+        .or_else(|_| {
+            enemies::EnemyRig::load_hybrid(
+                &renderer,
+                &world.content,
+                "314d3898aa2f18f3a36eab388cb1b33f",
+                "HYB_CreatureGhoul_BanditMugger",
+                12,
+            )
+        })?;
+        println!(
+            "[vrising-client] Loaded real enemy rigs: {} ({} parts), {} ({} parts)",
+            enemy_rig_0.name,
+            enemy_rig_0.parts.len(),
+            enemy_rig_1.name,
+            enemy_rig_1.parts.len()
+        );
         let hud_assets = hud::HudAssets::load(&renderer, &world.content)?;
         let base_y = 20.0;
         let origin = valley_focus;
         let sim_map = world.collision.clone();
 
-        let (cube_v, cube_i) = unit_box();
+        let (orb_v, orb_i) = unit_sphere(16, 12);
         let bolt_mesh = mesh::upload_vertices(
             renderer.device(),
-            "shadowbolt_core",
-            &cube_v,
-            &cube_i,
+            "shadowbolt_orb",
+            &orb_v,
+            &orb_i,
             1,
             false,
         )?;
         let bolt_tex =
-            rrising_render::texture::TextureData::flat("shadowbolt", [195, 70, 255, 255]).upload(
-                renderer.device(),
-                renderer.queue(),
-                renderer.device().features(),
-            )?;
+            rrising_render::texture::TextureData::flat("shadowbolt_core", [215, 95, 255, 255])
+                .upload(
+                    renderer.device(),
+                    renderer.queue(),
+                    renderer.device().features(),
+                )?;
+        let trail_tex =
+            rrising_render::texture::TextureData::flat("shadowbolt_trail", [135, 35, 210, 255])
+                .upload(
+                    renderer.device(),
+                    renderer.queue(),
+                    renderer.device().features(),
+                )?;
 
         let mut player = KinematicBody {
             position: [origin[0] - 4.2, base_y, origin[2] - 0.5],
@@ -420,19 +565,49 @@ fn main() -> Result<()> {
                 .filter(|b| b.alive)
                 .map(|b| Instance {
                     model: [
-                        [0.34, 0.0, 0.0, 0.0],
-                        [0.0, 0.34, 0.0, 0.0],
-                        [0.0, 0.0, 0.34, 0.0],
+                        [0.32, 0.0, 0.0, 0.0],
+                        [0.0, 0.32, 0.0, 0.0],
+                        [0.0, 0.0, 0.32, 0.0],
                         [b.position[0], b.position[1], b.position[2], 1.0],
                     ],
                 })
                 .collect();
+            let mut trail_insts: Vec<Instance> = Vec::new();
+            for b in bolts.iter().filter(|b| b.alive) {
+                let sp = (b.velocity_xz[0].hypot(b.velocity_xz[1])).max(1e-4);
+                let bx = -b.velocity_xz[0] / sp;
+                let bz = -b.velocity_xz[1] / sp;
+                for k in 1..=3 {
+                    let s = 0.24 - k as f32 * 0.045;
+                    let d = k as f32 * 0.32;
+                    trail_insts.push(Instance {
+                        model: [
+                            [s, 0.0, 0.0, 0.0],
+                            [0.0, s, 0.0, 0.0],
+                            [0.0, 0.0, s, 0.0],
+                            [
+                                b.position[0] + bx * d,
+                                b.position[1],
+                                b.position[2] + bz * d,
+                                1.0,
+                            ],
+                        ],
+                    });
+                }
+            }
 
-            // Real terrain + real complete Vampire + patrolling units (ZERO grey arena box, ZERO 3D HP cubes!).
+            // Real terrain + Complete Vampire (head+hair+cloak) + REAL Wolf & Skeleton Mage rigs!
             let mut frame_draws = world.draw_calls(&neutral);
             rig.append_draws(anim_t, &p_inst, &mut frame_draws);
-            for ei in &enemy_insts {
-                rig.append_draws(anim_t * 0.75, ei, &mut frame_draws);
+            enemy_rig_0.append_draws(anim_t * 0.85, &enemy_insts[0], &mut frame_draws);
+            enemy_rig_1.append_draws(anim_t * 0.70, &enemy_insts[1], &mut frame_draws);
+            if !trail_insts.is_empty() {
+                frame_draws.push(rrising_render::DrawCall {
+                    mesh: &bolt_mesh,
+                    instances: &trail_insts,
+                    texture: &trail_tex.view,
+                    cutout: false,
+                });
             }
             if !bolt_insts.is_empty() {
                 frame_draws.push(rrising_render::DrawCall {
@@ -512,42 +687,34 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-fn unit_box() -> (Vec<Vertex>, Vec<u32>) {
-    let p = [
-        [-0.5, -0.5, -0.5],
-        [0.5, -0.5, -0.5],
-        [0.5, 0.5, -0.5],
-        [-0.5, 0.5, -0.5],
-        [-0.5, -0.5, 0.5],
-        [0.5, -0.5, 0.5],
-        [0.5, 0.5, 0.5],
-        [-0.5, 0.5, 0.5],
-    ];
-    let faces = [
-        ([0, 1, 2, 3], [0.0, 0.0, -1.0]),
-        ([5, 4, 7, 6], [0.0, 0.0, 1.0]),
-        ([4, 0, 3, 7], [-1.0, 0.0, 0.0]),
-        ([1, 5, 6, 2], [1.0, 0.0, 0.0]),
-        ([3, 2, 6, 7], [0.0, 1.0, 0.0]),
-        ([4, 5, 1, 0], [0.0, -1.0, 0.0]),
-    ];
+fn unit_sphere(slices: u32, stacks: u32) -> (Vec<Vertex>, Vec<u32>) {
     let mut verts = Vec::new();
     let mut inds = Vec::new();
-    for (f, n) in faces {
-        let base = verts.len() as u32;
-        for (k, &vi) in f.iter().enumerate() {
+    for st in 0..=stacks {
+        let v = st as f32 / stacks as f32;
+        let phi = v * std::f32::consts::PI;
+        let (sp, cp) = phi.sin_cos();
+        for sl in 0..=slices {
+            let u = sl as f32 / slices as f32;
+            let theta = u * std::f32::consts::TAU;
+            let (st_h, ct_h) = theta.sin_cos();
+            let nx = sp * ct_h;
+            let ny = cp;
+            let nz = sp * st_h;
             verts.push(Vertex {
-                position: p[vi],
-                normal: n,
-                uv: match k {
-                    0 => [0.0, 0.0],
-                    1 => [1.0, 0.0],
-                    2 => [1.0, 1.0],
-                    _ => [0.0, 1.0],
-                },
+                position: [nx, ny, nz],
+                normal: [nx, ny, nz],
+                uv: [u, v],
             });
         }
-        inds.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+    let stride = slices + 1;
+    for st in 0..stacks {
+        for sl in 0..slices {
+            let a = st * stride + sl;
+            let b = a + stride;
+            inds.extend_from_slice(&[a, b, a + 1, a + 1, b, b + 1]);
+        }
     }
     (verts, inds)
 }

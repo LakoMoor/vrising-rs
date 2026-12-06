@@ -1,0 +1,481 @@
+//! Interactive 60 FPS playable window (`vrising-client --play`) using `winit 0.30` + `wgpu 30`
+//! wired directly onto `vrising-sim` (`DayNightCycle`, `movement`, `patrol`, `damage`, `castle`).
+
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Instant;
+
+use anyhow::Result;
+use rrising_math::{float3, float4x4};
+use rrising_render::{clip_fix, mesh, FrameUniforms, Instance, Renderer, Vertex};
+use vrising_sim::{
+    castle::{can_claim, CastleHeartState, CastleRaidSettings},
+    damage::UnitStats,
+    movement::{step_kinematic_body, KinematicBody, MoveInput},
+    patrol::{PatrolAgent, SpellProjectile},
+    world_time::{DayNightCycle, TimeOfDay},
+};
+use winit::{
+    application::ApplicationHandler,
+    event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent},
+    event_loop::{ActiveEventLoop, EventLoop},
+    keyboard::{KeyCode, PhysicalKey},
+    window::{Window, WindowId},
+};
+
+use crate::{enemies, hud, scene_loader, vampire};
+
+pub struct PlayConfig {
+    pub data_dir: PathBuf,
+    pub tpk: PathBuf,
+    pub layouts: PathBuf,
+    pub scene: PathBuf,
+}
+
+struct PlayState {
+    window: Arc<Window>,
+    renderer: Renderer,
+    world: scene_loader::LoadedWorld,
+    vampire: vampire::VampireRig,
+    wolf: enemies::EnemyRig,
+    skeleton: enemies::EnemyRig,
+    hud: hud::HudAssets,
+    orb_mesh: rrising_render::GpuMesh,
+    bolt_tex: rrising_render::GpuTexture,
+    trail_tex: rrising_render::GpuTexture,
+    player: KinematicBody,
+    player_stats: UnitStats,
+    agents: Vec<PatrolAgent>,
+    bolts: Vec<SpellProjectile>,
+    cycle: DayNightCycle,
+    castle_heart: CastleHeartState,
+    keys: HashSet<KeyCode>,
+    cam_yaw: f32,
+    cam_pitch: f32,
+    cam_dist: f32,
+    anim_t: f32,
+    cast_cd: f32,
+    dash_cd: f32,
+    last_frame: Instant,
+    elapsed: f64,
+}
+
+struct App {
+    cfg: PlayConfig,
+    state: Option<PlayState>,
+}
+
+fn unit_sphere(slices: u32, stacks: u32) -> (Vec<Vertex>, Vec<u32>) {
+    let mut verts = Vec::new();
+    let mut inds = Vec::new();
+    for st in 0..=stacks {
+        let v = st as f32 / stacks as f32;
+        let phi = v * std::f32::consts::PI;
+        let (sp, cp) = phi.sin_cos();
+        for sl in 0..=slices {
+            let u = sl as f32 / slices as f32;
+            let theta = u * std::f32::consts::TAU;
+            let (st_h, ct_h) = theta.sin_cos();
+            let nx = sp * ct_h;
+            let ny = cp;
+            let nz = sp * st_h;
+            verts.push(Vertex {
+                position: [nx, ny, nz],
+                normal: [nx, ny, nz],
+                uv: [u, v],
+            });
+        }
+    }
+    let stride = slices + 1;
+    for st in 0..stacks {
+        for sl in 0..slices {
+            let a = st * stride + sl;
+            let b = a + stride;
+            inds.extend_from_slice(&[a, b, a + 1, a + 1, b, b + 1]);
+        }
+    }
+    (verts, inds)
+}
+
+impl ApplicationHandler for App {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.state.is_some() {
+            return;
+        }
+        let attrs = Window::default_attributes()
+            .with_title("V Rising 1:1 Rust Port (vrising-rs) — WASD Move | Q/LMB Shadowbolt | Space Dash | H Castle Heart")
+            .with_inner_size(winit::dpi::LogicalSize::new(1280, 720));
+        let window = Arc::new(event_loop.create_window(attrs).expect("create window"));
+        let renderer = pollster::block_on(Renderer::new(window.clone())).expect("wgpu renderer");
+        let world = scene_loader::load_world_chunk(
+            &renderer,
+            &self.cfg.data_dir,
+            &self.cfg.tpk,
+            &self.cfg.layouts,
+            &self.cfg.scene,
+            false,
+        )
+        .expect("load world");
+        let vampire = vampire::VampireRig::load(&renderer, &world.content, 12).expect("vampire");
+        let wolf = enemies::EnemyRig::load_hybrid(
+            &renderer,
+            &world.content,
+            "26bb1e5e7cea8a2979e5cf557a433ee5",
+            "HYB_CreatureWolf_Cursed01",
+            12,
+        )
+        .expect("wolf");
+        let skeleton = enemies::EnemyRig::load_hybrid(
+            &renderer,
+            &world.content,
+            "14fc50d2b658363d9c30f4075bff3325",
+            "HYB_CreatureGhoul_SkeletonMage",
+            12,
+        )
+        .expect("skeleton");
+        let hud = hud::HudAssets::load(&renderer, &world.content).expect("hud");
+        let (ov, oi) = unit_sphere(16, 12);
+        let orb_mesh =
+            mesh::upload_vertices(renderer.device(), "play_orb", &ov, &oi, 1, false).expect("orb");
+        let bolt_tex = rrising_render::texture::TextureData::flat("bolt", [215, 95, 255, 255])
+            .upload(
+                renderer.device(),
+                renderer.queue(),
+                renderer.device().features(),
+            )
+            .expect("bolt_tex");
+        let trail_tex = rrising_render::texture::TextureData::flat("trail", [135, 35, 210, 255])
+            .upload(
+                renderer.device(),
+                renderer.queue(),
+                renderer.device().features(),
+            )
+            .expect("trail_tex");
+
+        let origin = [142.5f32, 20.0, 22.5];
+        let agents = vec![
+            PatrolAgent::new(
+                1,
+                [origin[0] + 2.5, 20.0, origin[2] - 1.0],
+                vec![
+                    [origin[0] + 2.5, origin[2] + 2.2],
+                    [origin[0] + 2.5, origin[2] - 2.0],
+                ],
+                200.0,
+            ),
+            PatrolAgent::new(
+                2,
+                [origin[0] + 5.5, 20.0, origin[2] + 1.5],
+                vec![
+                    [origin[0] + 5.5, origin[2] - 1.5],
+                    [origin[0] + 5.5, origin[2] + 1.8],
+                ],
+                200.0,
+            ),
+        ];
+
+        self.state = Some(PlayState {
+            window,
+            renderer,
+            world,
+            vampire,
+            wolf,
+            skeleton,
+            hud,
+            orb_mesh,
+            bolt_tex,
+            trail_tex,
+            player: KinematicBody {
+                position: [origin[0] - 3.5, 20.0, origin[2]],
+                ..Default::default()
+            },
+            player_stats: UnitStats {
+                physical_power: 1.2,
+                spell_power: 1.5,
+                ..Default::default()
+            },
+            agents,
+            bolts: Vec::new(),
+            cycle: DayNightCycle {
+                now: 540.0,
+                ..Default::default()
+            },
+            castle_heart: CastleHeartState {
+                flags: 0,
+                is_decaying: false,
+                owner_entity: 1,
+                owner_lock_state: 0,
+            },
+            keys: HashSet::new(),
+            cam_yaw: -3.05,
+            cam_pitch: 0.68,
+            cam_dist: 15.0,
+            anim_t: 0.0,
+            cast_cd: 0.0,
+            dash_cd: 0.0,
+            last_frame: Instant::now(),
+            elapsed: 0.0,
+        });
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        let Some(s) = self.state.as_mut() else {
+            return;
+        };
+        match event {
+            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::Resized(sz) if sz.width > 0 && sz.height > 0 => {
+                s.renderer.resize(sz.width, sz.height);
+            }
+            WindowEvent::MouseWheel {
+                delta: MouseScrollDelta::LineDelta(_, dy),
+                ..
+            } => {
+                s.cam_dist = (s.cam_dist - dy * 1.2).clamp(6.0, 28.0);
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Left,
+                ..
+            } => {
+                if s.cast_cd <= 0.0 {
+                    let target = s
+                        .agents
+                        .iter()
+                        .find(|a| !a.health.is_dead)
+                        .map(|a| [a.body.position[0], a.body.position[2]])
+                        .unwrap_or([
+                            s.player.position[0] + s.player.facing_yaw.sin() * 6.0,
+                            s.player.position[2] + s.player.facing_yaw.cos() * 6.0,
+                        ]);
+                    s.bolts.push(SpellProjectile::spawn_shadowbolt(
+                        s.player.position,
+                        target,
+                        100.0,
+                    ));
+                    s.cast_cd = 0.8;
+                }
+            }
+            WindowEvent::KeyboardInput { event, .. } => {
+                if let PhysicalKey::Code(code) = event.physical_key {
+                    if event.state == ElementState::Pressed {
+                        if code == KeyCode::Escape {
+                            event_loop.exit();
+                        }
+                        if (code == KeyCode::KeyQ || code == KeyCode::Digit1) && s.cast_cd <= 0.0 {
+                            let target = s
+                                .agents
+                                .iter()
+                                .find(|a| !a.health.is_dead)
+                                .map(|a| [a.body.position[0], a.body.position[2]])
+                                .unwrap_or([
+                                    s.player.position[0] + s.player.facing_yaw.sin() * 6.0,
+                                    s.player.position[2] + s.player.facing_yaw.cos() * 6.0,
+                                ]);
+                            s.bolts.push(SpellProjectile::spawn_shadowbolt(
+                                s.player.position,
+                                target,
+                                100.0,
+                            ));
+                            s.cast_cd = 0.8;
+                        }
+                        if code == KeyCode::Space && s.dash_cd <= 0.0 {
+                            s.player.position[0] += s.player.facing_yaw.sin() * 2.5;
+                            s.player.position[2] += s.player.facing_yaw.cos() * 2.5;
+                            s.dash_cd = 1.6;
+                        }
+                        if code == KeyCode::KeyH {
+                            let ok = can_claim(&s.castle_heart, &CastleRaidSettings::default(), 1);
+                            println!(
+                                "[play] CastleHeart claim check (0x18825b230): can_claim={ok}"
+                            );
+                        }
+                        s.keys.insert(code);
+                    } else {
+                        s.keys.remove(&code);
+                    }
+                }
+            }
+            WindowEvent::RedrawRequested => {
+                let now = Instant::now();
+                let dt = (now - s.last_frame).as_secs_f32().clamp(0.001, 0.05);
+                s.last_frame = now;
+                s.elapsed += dt as f64;
+                s.cycle.step(dt as f64 * 8.0);
+                s.cast_cd = (s.cast_cd - dt).max(0.0);
+                s.dash_cd = (s.dash_cd - dt).max(0.0);
+
+                let mx = f32::from(u8::from(s.keys.contains(&KeyCode::KeyD)))
+                    - f32::from(u8::from(s.keys.contains(&KeyCode::KeyA)));
+                let mz = f32::from(u8::from(s.keys.contains(&KeyCode::KeyW)))
+                    - f32::from(u8::from(s.keys.contains(&KeyCode::KeyS)));
+                let input = MoveInput {
+                    move_x: mx,
+                    move_z: mz,
+                    camera_yaw_rad: s.cam_yaw,
+                    walk_toggle: s.keys.contains(&KeyCode::ShiftLeft),
+                    aim_world_xz: None,
+                };
+                let step = step_kinematic_body(&mut s.player, &input, &s.world.collision, dt);
+                if step.speed_xz > 0.1 {
+                    s.anim_t += dt * (step.speed_xz / 2.8).clamp(0.5, 1.5);
+                }
+                for a in &mut s.agents {
+                    a.step(&s.world.collision, dt);
+                }
+                for b in &mut s.bolts {
+                    b.step(
+                        &s.player_stats,
+                        &mut s.agents,
+                        &s.world.collision,
+                        s.elapsed,
+                        dt,
+                    );
+                }
+                s.bolts.retain(|b| b.alive);
+
+                let (w, h) = s.renderer.size();
+                let aspect = w.max(1) as f32 / h.max(1) as f32;
+                let focus = [
+                    s.player.position[0],
+                    s.player.position[1] + 1.0,
+                    s.player.position[2],
+                ];
+                let eye = float3::new(
+                    focus[0] + s.cam_dist * s.cam_pitch.cos() * s.cam_yaw.sin(),
+                    focus[1] + s.cam_dist * s.cam_pitch.sin(),
+                    focus[2] + s.cam_dist * s.cam_pitch.cos() * s.cam_yaw.cos(),
+                );
+                let c2w = float4x4::look_at(
+                    eye,
+                    float3::new(focus[0], focus[1], focus[2]),
+                    float3::new(0.0, 1.0, 0.0),
+                );
+                let view = float4x4::scale(float3::new(1.0, 1.0, -1.0)) * c2w.inverse();
+                let proj = float4x4::perspective_fov(50f32.to_radians(), aspect, 0.5, 1200.0);
+                let vp = clip_fix() * proj * view;
+                let (light_dir, ambient) = s.cycle.lighting_state();
+                let uniforms = FrameUniforms {
+                    view_proj: [
+                        [vp.c0.x, vp.c0.y, vp.c0.z, vp.c0.w],
+                        [vp.c1.x, vp.c1.y, vp.c1.z, vp.c1.w],
+                        [vp.c2.x, vp.c2.y, vp.c2.z, vp.c2.w],
+                        [vp.c3.x, vp.c3.y, vp.c3.z, vp.c3.w],
+                    ],
+                    camera_pos: [eye.x, eye.y, eye.z, 1.0],
+                    light_dir,
+                    ambient,
+                };
+
+                let (sy, cy) = s.player.facing_yaw.sin_cos();
+                let p_inst = [Instance {
+                    model: [
+                        [cy, 0.0, -sy, 0.0],
+                        [0.0, 1.0, 0.0, 0.0],
+                        [sy, 0.0, cy, 0.0],
+                        [
+                            s.player.position[0],
+                            s.player.position[1],
+                            s.player.position[2],
+                            1.0,
+                        ],
+                    ],
+                }];
+                let e_insts: Vec<[Instance; 1]> = s
+                    .agents
+                    .iter()
+                    .map(|a| {
+                        let (es, ec) = a.body.facing_yaw.sin_cos();
+                        let ys = if a.health.is_dead { 0.14 } else { 1.0 };
+                        [Instance {
+                            model: [
+                                [ec, 0.0, -es, 0.0],
+                                [0.0, ys, 0.0, 0.0],
+                                [es, 0.0, ec, 0.0],
+                                [
+                                    a.body.position[0],
+                                    a.body.position[1],
+                                    a.body.position[2],
+                                    1.0,
+                                ],
+                            ],
+                        }]
+                    })
+                    .collect();
+                let bolt_insts: Vec<Instance> = s
+                    .bolts
+                    .iter()
+                    .map(|b| Instance {
+                        model: [
+                            [0.32, 0.0, 0.0, 0.0],
+                            [0.0, 0.32, 0.0, 0.0],
+                            [0.0, 0.0, 0.32, 0.0],
+                            [b.position[0], b.position[1], b.position[2], 1.0],
+                        ],
+                    })
+                    .collect();
+
+                let neutral = s.renderer.neutral_view();
+                let mut draws = s.world.draw_calls(&neutral);
+                s.vampire.append_draws(s.anim_t, &p_inst, &mut draws);
+                s.wolf
+                    .append_draws(s.elapsed as f32, &e_insts[0], &mut draws);
+                s.skeleton
+                    .append_draws(s.elapsed as f32 * 0.75, &e_insts[1], &mut draws);
+                if !bolt_insts.is_empty() {
+                    draws.push(rrising_render::DrawCall {
+                        mesh: &s.orb_mesh,
+                        instances: &bolt_insts,
+                        texture: &s.bolt_tex.view,
+                        cutout: false,
+                    });
+                }
+                let _ = &s.trail_tex;
+
+                let enemy_bars = s
+                    .agents
+                    .iter()
+                    .filter(|a| !a.health.is_dead)
+                    .filter_map(|a| {
+                        let head = [
+                            a.body.position[0],
+                            a.body.position[1] + 2.35,
+                            a.body.position[2],
+                        ];
+                        let (sx, sy) =
+                            hud::project_world_to_screen(&uniforms.view_proj, head, w, h)?;
+                        Some((sx, sy, a.health.value / a.health.max_health.max(1.0)))
+                    })
+                    .collect();
+                let mut cds = [0.0f32; 8];
+                cds[1] = (s.cast_cd / 0.8).clamp(0.0, 1.0);
+                cds[2] = (s.dash_cd / 1.6).clamp(0.0, 1.0);
+                let hud_state = hud::HudFrameState {
+                    width: w,
+                    height: h,
+                    player_hp_frac: 0.94,
+                    blood_frac: 0.80,
+                    is_day: s.cycle.time_of_day() == TimeOfDay::Day,
+                    day_progress: s.cycle.time_since_midnight() / s.cycle.day_duration_in_seconds,
+                    cooldowns: cds,
+                    enemy_bars,
+                };
+                let rects = s.hud.build_rects(&hud_state);
+                let overlays = s.hud.overlay_draws(&rects, hud_state.is_day);
+                let _ = s
+                    .renderer
+                    .render_surface_with_overlay(&uniforms, &draws, &overlays);
+                s.window.request_redraw();
+            }
+            _ => {}
+        }
+    }
+}
+
+pub fn run_play_window(cfg: PlayConfig) -> Result<()> {
+    let event_loop = EventLoop::new()?;
+    let mut app = App { cfg, state: None };
+    event_loop.run_app(&mut app)?;
+    Ok(())
+}

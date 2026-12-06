@@ -225,6 +225,154 @@ impl VampireRig {
             }
         }
 
+        // Attach real Vampire Hair (`VampireMale_HairCollection` at HybridEquipmentUser off=68)
+        // onto the animated Head bone alongside the Face!
+        let hair_collection = unity_formats::player::ObjRef {
+            file: "ae526d3c19a62d5cad7d4b511d1752c3".into(),
+            path_id: 189690884750325533,
+        };
+        if let Ok((_, hair_payload)) = content.player().behaviour(&hair_collection) {
+            if let Ok(entries) =
+                rrising_content::player_customization::parse_face_entries(&hair_payload)
+            {
+                for entry in entries.into_iter().take(6) {
+                    let Ok(Some(hair_prefab)) = content
+                        .player()
+                        .resolve_pptr(&hair_collection.file, entry.prefab)
+                    else {
+                        continue;
+                    };
+                    let Ok(attachment) =
+                        rrising_content::player_customization::candidate_male_face_attachment(
+                            content,
+                            &hair_prefab,
+                        )
+                    else {
+                        continue;
+                    };
+                    let angles = attachment.euler_degrees.map(f32::to_radians);
+                    let q =
+                        quaternion::euler_zxy(float3::new(angles[0], angles[1], angles[2])).value;
+                    let offset = trs(
+                        attachment.translation.map(f64::from),
+                        [
+                            f64::from(q.x),
+                            f64::from(q.y),
+                            f64::from(q.z),
+                            f64::from(q.w),
+                        ],
+                        [1.0; 3],
+                    );
+                    let mut bone_frames = Vec::with_capacity(sample_count);
+                    for i in 0..sample_count {
+                        let t = clip.duration * i as f32 / sample_count as f32;
+                        if let Ok(b) =
+                            sample_bones(&scene, root, &[attachment.bone.path_id], &clip, t)
+                        {
+                            bone_frames.push(b[0]);
+                        }
+                    }
+                    if bone_frames.len() != sample_count {
+                        continue;
+                    }
+                    let Ok(hair_scene) = Scene::read(content.player(), &hair_prefab.file) else {
+                        continue;
+                    };
+                    let Some(attach_root) = hair_scene.transform_of(attachment.attachment_object)
+                    else {
+                        continue;
+                    };
+                    let Ok((hair_renderers, _)) = hair_scene.renderers(content.player()) else {
+                        continue;
+                    };
+                    let mut added_hair = false;
+                    for source in hair_renderers.into_iter().filter(|r| {
+                        r.skin.is_none()
+                            && hair_scene
+                                .transform_of(r.game_object)
+                                .and_then(|id| hair_scene.path_below(id, attach_root))
+                                .is_some()
+                    }) {
+                        let Ok(um) = content.read_mesh(&source.mesh) else {
+                            continue;
+                        };
+                        let Some(mat_ref) = source.materials.first().and_then(|m| m.as_ref())
+                        else {
+                            continue;
+                        };
+                        let Ok(mat) = content.read_material(mat_ref) else {
+                            continue;
+                        };
+                        let tex = mat
+                            .textures
+                            .iter()
+                            .find(|(n, _)| n == "_BaseColorMap" || n == "_MainTex")
+                            .and_then(|(_, e)| e.texture.as_ref())
+                            .and_then(|tr| content.read_texture(tr).ok())
+                            .and_then(|ut| renderer.upload_texture(&ut).ok())
+                            .or_else(|| {
+                                rrising_render::texture::TextureData::flat(
+                                    "vampire_hair_dark",
+                                    [32, 28, 36, 255],
+                                )
+                                .upload(
+                                    renderer.device(),
+                                    renderer.queue(),
+                                    renderer.device().features(),
+                                )
+                                .ok()
+                            });
+                        let Some(tex) = tex else { continue };
+                        let Ok((base_verts, inds)) = build_vertices(&um) else {
+                            continue;
+                        };
+                        let cutout = mat.keywords.iter().any(|k| k == "_ALPHATEST_ON")
+                            || (2450..3000).contains(&mat.render_queue);
+                        let mut frames = Vec::with_capacity(sample_count);
+                        for (fi, bone) in bone_frames.iter().enumerate() {
+                            let matrix = mul(&mul(bone, &offset), &source.world);
+                            let transformed: Vec<_> = base_verts
+                                .iter()
+                                .map(|v| {
+                                    let mut out = *v;
+                                    for (row, vals) in matrix.iter().enumerate().take(3) {
+                                        out.position[row] = (vals[0] * f64::from(v.position[0])
+                                            + vals[1] * f64::from(v.position[1])
+                                            + vals[2] * f64::from(v.position[2])
+                                            + vals[3])
+                                            as f32;
+                                        out.normal[row] = (vals[0] * f64::from(v.normal[0])
+                                            + vals[1] * f64::from(v.normal[1])
+                                            + vals[2] * f64::from(v.normal[2]))
+                                            as f32;
+                                    }
+                                    out
+                                })
+                                .collect();
+                            let gpu = mesh::upload_vertices(
+                                renderer.device(),
+                                &format!("vampire_hair_{}_{fi}", parts.len()),
+                                &transformed,
+                                &inds,
+                                1,
+                                false,
+                            )?;
+                            frames.push(gpu);
+                        }
+                        parts.push(SkinnedPartFrames {
+                            frames,
+                            tex,
+                            cutout,
+                        });
+                        added_hair = true;
+                    }
+                    if added_hair {
+                        break;
+                    }
+                }
+            }
+        }
+
         ensure!(!parts.is_empty(), "no skinned vampire parts loaded");
         Ok(Self {
             parts,
