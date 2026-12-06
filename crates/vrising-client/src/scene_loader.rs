@@ -593,10 +593,7 @@ pub fn load_world_chunk(
                                     sum_x += f64::from(x);
                                     sum_z += f64::from(z);
                                     n += 1;
-                                    if x >= q_min_x
-                                        && x <= q_max_x
-                                        && z >= q_min_z
-                                        && z <= q_max_z
+                                    if x >= q_min_x && x <= q_max_x && z >= q_min_z && z <= q_max_z
                                     {
                                         touches_margin = true;
                                     }

@@ -61,6 +61,10 @@ struct PlayState {
     show_inventory: bool,
     show_castle: bool,
     show_spellbook: bool,
+    show_vblood: bool,
+    show_world_map: bool,
+    wolf_form: bool,
+    placed_heart_pos: Option<[f32; 3]>,
     castle_level: u32,
     castle_essence: u32,
     cursor_pos: Option<[f32; 2]>,
@@ -227,6 +231,10 @@ impl ApplicationHandler for App {
             show_inventory: false,
             show_castle: false,
             show_spellbook: false,
+            show_vblood: false,
+            show_world_map: false,
+            wolf_form: false,
+            placed_heart_pos: None,
             castle_level: 2,
             castle_essence: 250,
             cursor_pos: None,
@@ -341,7 +349,36 @@ impl ApplicationHandler for App {
                         if code == KeyCode::KeyJ {
                             s.show_spellbook = !s.show_spellbook;
                         }
-                        if code == KeyCode::KeyH || code == KeyCode::KeyB {
+                        if code == KeyCode::KeyK {
+                            s.show_vblood = !s.show_vblood;
+                        }
+                        if code == KeyCode::KeyM {
+                            s.show_world_map = !s.show_world_map;
+                        }
+                        if code == KeyCode::KeyV {
+                            s.wolf_form = !s.wolf_form;
+                            println!(
+                                "[vrising-play] Shapeshift: {}",
+                                if s.wolf_form {
+                                    "WOLF FORM (1.45x speed)"
+                                } else {
+                                    "VAMPIRE"
+                                }
+                            );
+                        }
+                        if code == KeyCode::KeyB {
+                            let fx = s.player.facing_yaw.sin() * 2.2;
+                            let fz = s.player.facing_yaw.cos() * 2.2;
+                            s.placed_heart_pos = Some([
+                                s.player.position[0] + fx,
+                                s.player.position[1] + 0.9,
+                                s.player.position[2] + fz,
+                            ]);
+                            println!(
+                                "[vrising-play] Placed 3D Castle Heart Altar in front of player!"
+                            );
+                        }
+                        if code == KeyCode::KeyH {
                             s.show_castle = !s.show_castle;
                             let ok = can_claim(&s.castle_heart, &CastleRaidSettings::default(), 1);
                             println!(
@@ -476,12 +513,65 @@ impl ApplicationHandler for App {
                 let neutral = s.renderer.neutral_view();
                 let terrain_draws = s.world.draw_calls(&neutral);
                 let mut draws = s.world.draw_calls(&neutral);
-                s.vampire.append_draws(s.anim_t, &p_inst, &mut draws);
+                let p_state = if s.cast_cd > 0.55 {
+                    enemies::AnimState::Cast
+                } else if s.keys.contains(&KeyCode::KeyW)
+                    || s.keys.contains(&KeyCode::KeyS)
+                    || s.keys.contains(&KeyCode::KeyA)
+                    || s.keys.contains(&KeyCode::KeyD)
+                {
+                    enemies::AnimState::Run
+                } else {
+                    enemies::AnimState::Idle
+                };
+                if s.wolf_form {
+                    s.wolf
+                        .append_draws_state(p_state, s.anim_t * 1.45, &p_inst, &mut draws);
+                } else {
+                    s.vampire
+                        .append_draws_state(p_state, s.anim_t, &p_inst, &mut draws);
+                }
+                let e0_st = if s.agents[0].health.is_dead {
+                    enemies::AnimState::Death
+                } else {
+                    enemies::AnimState::Run
+                };
+                let e1_st = if s.agents[1].health.is_dead {
+                    enemies::AnimState::Death
+                } else {
+                    enemies::AnimState::Run
+                };
                 s.wolf
-                    .append_draws(s.elapsed as f32, &e_insts[0], &mut draws);
-                s.skeleton
-                    .append_draws(s.elapsed as f32 * 0.75, &e_insts[1], &mut draws);
+                    .append_draws_state(e0_st, s.elapsed as f32, &e_insts[0], &mut draws);
+                s.skeleton.append_draws_state(
+                    e1_st,
+                    s.elapsed as f32 * 0.75,
+                    &e_insts[1],
+                    &mut draws,
+                );
                 let mut vfx_draws = Vec::new();
+                let heart_orb_buf: Vec<Instance> = s
+                    .placed_heart_pos
+                    .map(|hp| {
+                        let pulse = 0.42 + (s.elapsed as f32 * 3.2).sin() * 0.05;
+                        vec![Instance {
+                            model: [
+                                [pulse, 0.0, 0.0, 0.0],
+                                [0.0, pulse * 1.25, 0.0, 0.0],
+                                [0.0, 0.0, pulse, 0.0],
+                                [hp[0], hp[1], hp[2], 1.0],
+                            ],
+                        }]
+                    })
+                    .unwrap_or_default();
+                if !heart_orb_buf.is_empty() {
+                    vfx_draws.push(rrising_render::DrawCall {
+                        mesh: &s.orb_mesh,
+                        instances: &heart_orb_buf,
+                        texture: &s.trail_tex.view,
+                        cutout: false,
+                    });
+                }
                 if !bolt_insts.is_empty() {
                     vfx_draws.push(rrising_render::DrawCall {
                         mesh: &s.orb_mesh,
@@ -490,7 +580,6 @@ impl ApplicationHandler for App {
                         cutout: false,
                     });
                 }
-                let _ = &s.trail_tex;
 
                 let enemy_meta = [
                     ("CURSED WOLF", 32u32, 68u32, true),
@@ -559,9 +648,13 @@ impl ApplicationHandler for App {
                     },
                     cast_label: "SHADOWBOLT".into(),
                     enemies,
+                    floating_damage: Vec::new(),
                     show_inventory: s.show_inventory,
                     show_castle: s.show_castle,
                     show_spellbook: s.show_spellbook,
+                    show_vblood: s.show_vblood,
+                    show_world_map: s.show_world_map,
+                    wolf_form: s.wolf_form,
                     castle_status: if claim_ok {
                         format!("CLAIMABLE (LVL {})", s.castle_level)
                     } else {
@@ -597,19 +690,26 @@ impl ApplicationHandler for App {
                 } else {
                     [0.05, 0.07, 0.12, 0.018]
                 };
-                let (point_light_pos, point_light_color) =
-                    if let Some(b) = s.bolts.iter().find(|b| b.alive) {
-                        (
-                            [b.position[0], b.position[1] + 0.35, b.position[2], 7.5],
-                            [0.95, 0.22, 0.92, 2.2],
-                        )
-                    } else {
-                        ([0.0; 4], [0.0; 4])
-                    };
+                let mut point_light_pos = [[0.0f32; 4]; 4];
+                let mut point_light_color = [[0.0f32; 4]; 4];
+                if let Some(b) = s.bolts.iter().find(|b| b.alive) {
+                    point_light_pos[0] = [b.position[0], b.position[1] + 0.35, b.position[2], 8.0];
+                    point_light_color[0] = [0.96, 0.24, 0.94, 2.4];
+                }
+                if let Some(hp) = s.placed_heart_pos {
+                    point_light_pos[1] = [hp[0], hp[1] + 0.3, hp[2], 7.5];
+                    point_light_color[1] =
+                        [0.95, 0.14, 0.18, 1.8 + (s.elapsed as f32 * 3.2).sin() * 0.4];
+                }
                 let s_frame = shadow_renderer::ShadowFrameUniforms {
                     view_proj: uniforms.view_proj,
                     light_view_proj: light_vp,
-                    camera_pos: uniforms.camera_pos,
+                    camera_pos: [
+                        uniforms.camera_pos[0],
+                        uniforms.camera_pos[1],
+                        uniforms.camera_pos[2],
+                        s.elapsed as f32,
+                    ],
                     light_dir: uniforms.light_dir,
                     ambient: uniforms.ambient,
                     fog_color,

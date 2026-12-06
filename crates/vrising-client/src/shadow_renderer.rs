@@ -17,8 +17,8 @@ pub struct ShadowFrameUniforms {
     pub light_dir: [f32; 4],
     pub ambient: [f32; 4],
     pub fog_color: [f32; 4],
-    pub point_light_pos: [f32; 4],
-    pub point_light_color: [f32; 4],
+    pub point_light_pos: [[f32; 4]; 4],
+    pub point_light_color: [[f32; 4]; 4],
 }
 
 /// Build an orthographic light-space matrix centered around `focus` looking along `-light_dir`.
@@ -366,13 +366,13 @@ impl ShadowRenderer {
             cache: None,
         });
 
-        let make_lit = |label: &str, fs: &str| {
+        let make_lit = |label: &str, vs: &str, fs: &str| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&pipe_layout),
                 vertex: wgpu::VertexState {
                     module: &shader,
-                    entry_point: Some("vs_main"),
+                    entry_point: Some(vs),
                     compilation_options: Default::default(),
                     buffers: &[Some(vert_layout.clone()), Some(inst_layout.clone())],
                 },
@@ -404,8 +404,8 @@ impl ShadowRenderer {
             })
         };
 
-        let lit_pipeline = make_lit("shadow_lit_opaque", "fs_main");
-        let cutout_pipeline = make_lit("shadow_lit_cutout", "fs_cutout");
+        let lit_pipeline = make_lit("shadow_lit_opaque", "vs_main", "fs_main");
+        let cutout_pipeline = make_lit("shadow_lit_cutout", "vs_cutout_wind", "fs_cutout");
         let vfx_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("vfx_additive_pipeline"),
             layout: Some(&pipe_layout),
@@ -908,8 +908,8 @@ impl ShadowRenderer {
             light_dir,
             ambient: [ambient[0] * 1.1, ambient[1] * 1.1, ambient[2] * 1.1, 1.0],
             fog_color: [0.08, 0.11, 0.10, 0.002],
-            point_light_pos: [0.0; 4],
-            point_light_color: [0.0; 4],
+            point_light_pos: [[0.0; 4]; 4],
+            point_light_color: [[0.0; 4]; 4],
         };
         self.render_to_texture_ui(device, queue, size, size, &map_frame, draws, &[], &[])
     }

@@ -467,9 +467,27 @@ impl VampireRig {
         instance: &'a [Instance; 1],
         out: &mut Vec<DrawCall<'a>>,
     ) {
-        let count = self.parts[0].frames.len();
+        self.append_draws_state(crate::enemies::AnimState::Run, anim_time, instance, out);
+    }
+
+    pub fn append_draws_state<'a>(
+        &'a self,
+        state: crate::enemies::AnimState,
+        anim_time: f32,
+        instance: &'a [Instance; 1],
+        out: &mut Vec<DrawCall<'a>>,
+    ) {
+        let count = self.parts[0].frames.len().max(1);
         let phase = (anim_time / self.clip_duration).rem_euclid(1.0);
-        let idx = ((phase * count as f32).floor() as usize) % count;
+        let idx = match state {
+            crate::enemies::AnimState::Idle => 0,
+            crate::enemies::AnimState::Run => ((phase * count as f32).floor() as usize) % count,
+            crate::enemies::AnimState::Cast => {
+                // Distinct forward cast pose slice.
+                ((phase * 2.0 * count as f32).floor() as usize).clamp(count / 3, count - 1)
+            }
+            crate::enemies::AnimState::Death => count - 1,
+        };
         for part in &self.parts {
             out.push(DrawCall {
                 mesh: &part.frames[idx],

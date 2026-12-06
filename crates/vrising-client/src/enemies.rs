@@ -16,8 +16,18 @@ use unity_formats::{
     scene::Scene,
 };
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnimState {
+    Idle,
+    Run,
+    #[allow(dead_code)]
+    Cast,
+    Death,
+}
+
 pub struct EnemyPartFrames {
     pub frames: Vec<GpuMesh>,
+    pub idle_frame: usize,
     pub tex: GpuTexture,
     pub cutout: bool,
 }
@@ -198,6 +208,7 @@ impl EnemyRig {
             if !frames.is_empty() {
                 parts.push(EnemyPartFrames {
                     frames,
+                    idle_frame: 0,
                     tex,
                     cutout,
                 });
@@ -215,8 +226,19 @@ impl EnemyRig {
         })
     }
 
+    #[allow(dead_code)]
     pub fn append_draws<'a>(
         &'a self,
+        anim_time: f32,
+        instance: &'a [Instance; 1],
+        out: &mut Vec<DrawCall<'a>>,
+    ) {
+        self.append_draws_state(AnimState::Run, anim_time, instance, out);
+    }
+
+    pub fn append_draws_state<'a>(
+        &'a self,
+        state: AnimState,
         anim_time: f32,
         instance: &'a [Instance; 1],
         out: &mut Vec<DrawCall<'a>>,
@@ -224,7 +246,12 @@ impl EnemyRig {
         let phase = (anim_time / self.clip_duration).rem_euclid(1.0);
         for part in &self.parts {
             let count = part.frames.len().max(1);
-            let idx = ((phase * count as f32).floor() as usize) % count;
+            let idx = match state {
+                AnimState::Idle => part.idle_frame % count,
+                AnimState::Run => ((phase * count as f32).floor() as usize) % count,
+                AnimState::Cast => ((phase * 1.6 * count as f32).floor() as usize) % count,
+                AnimState::Death => count - 1,
+            };
             out.push(DrawCall {
                 mesh: &part.frames[idx],
                 instances: instance.as_slice(),

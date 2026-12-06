@@ -85,6 +85,8 @@ pub struct HudAssets {
     pub announcement_moon: Option<LoadedSprite>,
     pub ability_frame_hover: Option<LoadedSprite>,
     pub item_frame_hover: Option<LoadedSprite>,
+    // Real V Blood Boss Head Portraits
+    pub vblood_portraits: [Option<LoadedSprite>; 5],
 }
 
 const WHITE_TEX_IDX: usize = 0;
@@ -151,6 +153,14 @@ impl HudAssets {
             load_sp("cfd8a1420e2cdfd1e4cd33499f23bbc7", 443717855858718564), // Sword (5)
         ];
 
+        let vblood_portraits = [
+            load_sp("cfd8a1420e2cdfd1e4cd33499f23bbc7", 7916436785595529160), // Keely (Bandit Stalker)
+            load_sp("cfd8a1420e2cdfd1e4cd33499f23bbc7", 8719619945865534389), // Octavian (Militia Leader)
+            load_sp("cfd8a1420e2cdfd1e4cd33499f23bbc7", 859810950423060602),  // Mairwyn (ArchMage)
+            load_sp("cfd8a1420e2cdfd1e4cd33499f23bbc7", 5458300680584932189), // Lord Styx (BatVampire)
+            load_sp(HUD, 2013142319031102956), // Solarus (Holy Paladin)
+        ];
+
         Ok(Self {
             blood_orb_bg03: load_sp(HUD, 1964557176872702795),
             blood_orb_bg: load_sp(HUD, 4187360876831828637),
@@ -199,10 +209,20 @@ impl HudAssets {
             announcement_moon: load_sp(HUD, 8363018227677647410),
             ability_frame_hover: load_sp(UI_A, 5099438647248321502),
             item_frame_hover: load_sp(HUD, 5572914237367360213),
+            vblood_portraits,
             textures,
             font,
         })
     }
+}
+
+#[derive(Clone, Debug)]
+pub struct FloatingDamage {
+    pub screen_x: f32,
+    pub screen_y: f32,
+    pub text: String,
+    pub alpha: f32,
+    pub is_crit: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -234,9 +254,13 @@ pub struct HudFrameState {
     pub cast_progress: f32,
     pub cast_label: String,
     pub enemies: Vec<EnemyNameplate>,
+    pub floating_damage: Vec<FloatingDamage>,
     pub show_inventory: bool,
     pub show_castle: bool,
     pub show_spellbook: bool,
+    pub show_vblood: bool,
+    pub show_world_map: bool,
+    pub wolf_form: bool,
     pub castle_status: String,
     pub castle_essence: u32,
     pub gear_level: u32,
@@ -263,9 +287,13 @@ impl Default for HudFrameState {
             cast_progress: 0.0,
             cast_label: String::new(),
             enemies: Vec::new(),
+            floating_damage: Vec::new(),
             show_inventory: false,
             show_castle: false,
             show_spellbook: false,
+            show_vblood: false,
+            show_world_map: false,
+            wolf_form: false,
             castle_status: "CLAIMABLE (LVL 2)".into(),
             castle_essence: 250,
             gear_level: 34,
@@ -421,6 +449,22 @@ impl HudAssets {
                 1.1,
                 [0.95, 0.35, 0.38, 0.98],
             );
+            for q in txt {
+                out.push(FONT_TEX_IDX, q);
+            }
+        }
+
+        // 1B. FLOATING 1:1 COMBAT DAMAGE NUMBERS (-120, CRIT!)
+        for fd in &s.floating_damage {
+            let mut txt = Vec::new();
+            let col = if fd.is_crit {
+                [1.0, 0.84, 0.24, fd.alpha]
+            } else {
+                [1.0, 0.28, 0.32, fd.alpha]
+            };
+            let sc = if fd.is_crit { 1.95 } else { 1.6 };
+            self.font
+                .push_text_centered(&mut txt, &fd.text, fd.screen_x, fd.screen_y, sc, col);
             for q in txt {
                 out.push(FONT_TEX_IDX, q);
             }
@@ -931,16 +975,25 @@ impl HudAssets {
             }
         }
 
-        // Bottom-right subtle keybind hints ([TAB] Inventory  [J] Spells  [H] Castle)
+        // Bottom-right subtle keybind hints ([TAB] Inv [J] Spells [K] V Blood [M] Map [V] Wolf [B] Build)
         {
             let mut txt = Vec::new();
+            let hint = if s.wolf_form {
+                "WOLF FORM ACTIVE (1.45x SPD)   [V] Human   [K] V Blood   [M] Map"
+            } else {
+                "[TAB] Inv  [J] Spells  [K] V Blood  [M] Map  [V] Wolf  [B] Build"
+            };
             self.font.push_text(
                 &mut txt,
-                "[TAB] Inventory   [J] Spells   [H] Castle",
-                w - 296.0,
+                hint,
+                w - 438.0,
                 h - 24.0,
-                0.96,
-                [0.82, 0.78, 0.70, 0.86],
+                0.92,
+                if s.wolf_form {
+                    [0.98, 0.78, 0.36, 0.96]
+                } else {
+                    [0.82, 0.78, 0.70, 0.88]
+                },
             );
             for q in txt {
                 out.push(FONT_TEX_IDX, q);
@@ -1194,6 +1247,141 @@ impl HudAssets {
                     [0.82, 0.72, 0.86, 0.94],
                 );
             }
+            for q in txt {
+                out.push(FONT_TEX_IDX, q);
+            }
+        }
+
+        // -----------------------------------------------------------------
+        // 7. 1:1 V BLOOD BOSS TRACKER (K) — REAL BOSS HEAD PORTRAITS
+        // -----------------------------------------------------------------
+        if s.show_vblood {
+            let vw = 430.0;
+            let vh = 370.0;
+            let vx = 34.0;
+            let vy = 96.0;
+            self.push_sprite_or_flat(
+                &mut out,
+                self.menu_bg,
+                [vx, vy, vw, vh],
+                [0.10, 0.08, 0.12, 0.95],
+            );
+            let bosses = [
+                ("KEELY THE FROST ARCHER", 20u32, "Frost Bat • Tannery"),
+                ("OCTAVIAN MILITIA CAPTAIN", 58u32, "Mirror Strike • Anvil"),
+                ("MAIRWYN ELEMENTALIST", 70u32, "Crystal Lance • Imperial"),
+                ("LORD STYX NIGHT CHAMPION", 84u32, "Bat Form • Dark Silver"),
+                ("SOLARUS THE IMMACULATE", 86u32, "Soul Shard of Solarus"),
+            ];
+            let mut txt = Vec::new();
+            self.font.push_text_centered(
+                &mut txt,
+                "V BLOOD CARRIERS [K]",
+                vx + vw * 0.5,
+                vy + 14.0,
+                1.42,
+                [0.98, 0.34, 0.36, 1.0],
+            );
+            for (idx, &(bname, lv, reward)) in bosses.iter().enumerate() {
+                let ry = vy + 46.0 + idx as f32 * 60.0;
+                out.push_sprite(
+                    self.inv_slot,
+                    [vx + 18.0, ry, 48.0, 48.0],
+                    [0.9, 0.9, 0.95, 0.95],
+                );
+                out.push_sprite(
+                    self.vblood_portraits[idx],
+                    [vx + 20.0, ry + 2.0, 44.0, 44.0],
+                    [1.0, 1.0, 1.0, 1.0],
+                );
+                out.push_sprite(
+                    self.item_frame_normal,
+                    [vx + 16.0, ry - 2.0, 52.0, 52.0],
+                    [0.95, 0.80, 0.72, 0.98],
+                );
+                let title = format!("Lv.{lv}  {bname}");
+                self.font.push_text(
+                    &mut txt,
+                    &title,
+                    vx + 78.0,
+                    ry + 6.0,
+                    1.08,
+                    [0.98, 0.90, 0.76, 1.0],
+                );
+                self.font.push_text(
+                    &mut txt,
+                    reward,
+                    vx + 78.0,
+                    ry + 25.0,
+                    0.92,
+                    [0.84, 0.74, 0.88, 0.94],
+                );
+            }
+            for q in txt {
+                out.push(FONT_TEX_IDX, q);
+            }
+        }
+
+        // -----------------------------------------------------------------
+        // 8. 1:1 FULL-SCREEN WORLD MAP (M)
+        // -----------------------------------------------------------------
+        if s.show_world_map {
+            let mw = 420.0;
+            let mh = 420.0;
+            let mx = w - mw - 42.0;
+            let my = 96.0;
+            let mcx = mx + mw * 0.5;
+            let mcy = my + mh * 0.5;
+            self.push_sprite_or_flat(
+                &mut out,
+                self.menu_bg,
+                [mx - 14.0, my - 34.0, mw + 28.0, mh + 56.0],
+                [0.09, 0.08, 0.11, 0.95],
+            );
+            if s.has_minimap_tex {
+                out.push(
+                    MINIMAP_TEX_IDX,
+                    UiQuad::tinted(
+                        [mx + 14.0, my + 14.0, mw - 28.0, mh - 28.0],
+                        full_uv,
+                        [0.95, 0.96, 0.98, 0.98],
+                    )
+                    .with_circle_mask(0.49),
+                );
+            }
+            // Enemy markers + Player marker on World Map
+            for e in &s.enemies {
+                let bx = mcx + (e.rel_xz[0] * 7.5).clamp(-150.0, 150.0);
+                let by = mcy + (e.rel_xz[1] * 7.5).clamp(-150.0, 150.0);
+                out.push(
+                    WHITE_TEX_IDX,
+                    UiQuad::tinted(
+                        [bx - 6.0, by - 6.0, 12.0, 12.0],
+                        full_uv,
+                        [0.96, 0.22, 0.24, 0.98],
+                    )
+                    .with_circle_mask(0.5),
+                );
+            }
+            out.push(
+                WHITE_TEX_IDX,
+                UiQuad::tinted(
+                    [mcx - 7.0, mcy - 7.0, 14.0, 14.0],
+                    full_uv,
+                    [1.0, 0.88, 0.36, 1.0],
+                )
+                .with_circle_mask(0.5),
+            );
+            out.push_sprite(self.map_frame, [mx, my, mw, mh], [1.0, 1.0, 1.0, 1.0]);
+            let mut txt = Vec::new();
+            self.font.push_text_centered(
+                &mut txt,
+                "VARDORAN — SILVERLIGHT HILLS [M]",
+                mcx,
+                my - 22.0,
+                1.35,
+                [0.98, 0.88, 0.64, 1.0],
+            );
             for q in txt {
                 out.push(FONT_TEX_IDX, q);
             }

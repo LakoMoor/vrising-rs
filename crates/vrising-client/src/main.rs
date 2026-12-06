@@ -41,6 +41,8 @@ struct Args {
     scan_assets: bool,
     dump_ui: bool,
     show_menus: bool,
+    show_vblood_map: bool,
+    wolf_form: bool,
     play: bool,
     time_of_day_seconds: f64,
 }
@@ -65,6 +67,8 @@ fn parse_args() -> Result<Args> {
     let mut scan_assets = false;
     let mut dump_ui = false;
     let mut show_menus = false;
+    let mut show_vblood_map = false;
+    let mut wolf_form = false;
     let mut play = false;
     let mut time_of_day_seconds = 560.0f64; // bright midday by default
 
@@ -105,6 +109,8 @@ fn parse_args() -> Result<Args> {
             "--scan-assets" => scan_assets = true,
             "--dump-ui" => dump_ui = true,
             "--show-menus" => show_menus = true,
+            "--show-vblood-map" => show_vblood_map = true,
+            "--wolf-form" => wolf_form = true,
             "--play" => play = true,
             "--time" => time_of_day_seconds = it.next().context("--time")?.parse()?,
             other => anyhow::bail!("unknown argument: {other}"),
@@ -128,6 +134,8 @@ fn parse_args() -> Result<Args> {
         scan_assets,
         dump_ui,
         show_menus,
+        show_vblood_map,
+        wolf_form,
         play,
         time_of_day_seconds,
     })
@@ -613,14 +621,82 @@ fn main() -> Result<()> {
                 }
             }
 
-            // Real terrain + Complete Vampire (head+hair+cloak+sword) + REAL Wolf & Skeleton Mage rigs!
+            // Real terrain + Complete Vampire (or Wolf Form!) + REAL Wolf & Skeleton Mage rigs + 3D Castle Heart Altar!
             let terrain_draws = world.draw_calls(&neutral);
             let mut frame_draws = world.draw_calls(&neutral);
-            rig.append_draws(anim_t, &p_inst, &mut frame_draws);
-            enemy_rig_0.append_draws(anim_t * 0.85, &enemy_insts[0], &mut frame_draws);
-            enemy_rig_1.append_draws(anim_t * 0.70, &enemy_insts[1], &mut frame_draws);
+            let player_state = if last_cast_frame.is_some_and(|cf| i.saturating_sub(cf) < 5) {
+                enemies::AnimState::Cast
+            } else if i % 10 < 2 {
+                enemies::AnimState::Idle
+            } else {
+                enemies::AnimState::Run
+            };
+            if args.wolf_form {
+                enemy_rig_0.append_draws_state(
+                    player_state,
+                    anim_t * 1.45,
+                    &p_inst,
+                    &mut frame_draws,
+                );
+            } else {
+                rig.append_draws_state(player_state, anim_t, &p_inst, &mut frame_draws);
+            }
+            let e0_state = if agents[0].health.is_dead {
+                enemies::AnimState::Death
+            } else {
+                enemies::AnimState::Run
+            };
+            let e1_state = if agents[1].health.is_dead {
+                enemies::AnimState::Death
+            } else {
+                enemies::AnimState::Run
+            };
+            enemy_rig_0.append_draws_state(
+                e0_state,
+                anim_t * 0.85,
+                &enemy_insts[0],
+                &mut frame_draws,
+            );
+            enemy_rig_1.append_draws_state(
+                e1_state,
+                anim_t * 0.70,
+                &enemy_insts[1],
+                &mut frame_draws,
+            );
+
+            // Placed 3D Castle Heart Altar glowing with crimson Blood Essence on the valley floor.
+            let heart_pos = [origin[0] - 4.2, base_y + 1.05, origin[2] - 2.6];
+            let heart_pulse = 0.42 + (anim_t * 3.2).sin() * 0.05;
+            let heart_pedestal = [Instance {
+                model: [
+                    [0.75, 0.0, 0.0, 0.0],
+                    [0.0, 0.45, 0.0, 0.0],
+                    [0.0, 0.0, 0.75, 0.0],
+                    [heart_pos[0], base_y + 0.35, heart_pos[2], 1.0],
+                ],
+            }];
+            let heart_orb_inst = [Instance {
+                model: [
+                    [heart_pulse, 0.0, 0.0, 0.0],
+                    [0.0, heart_pulse * 1.25, 0.0, 0.0],
+                    [0.0, 0.0, heart_pulse, 0.0],
+                    [heart_pos[0], heart_pos[1], heart_pos[2], 1.0],
+                ],
+            }];
+            frame_draws.push(rrising_render::DrawCall {
+                mesh: &bolt_mesh,
+                instances: &heart_pedestal,
+                texture: &neutral,
+                cutout: false,
+            });
 
             let mut vfx_draws = Vec::new();
+            vfx_draws.push(rrising_render::DrawCall {
+                mesh: &bolt_mesh,
+                instances: &heart_orb_inst,
+                texture: &trail_tex.view,
+                cutout: false,
+            });
             if !trail_insts.is_empty() {
                 vfx_draws.push(rrising_render::DrawCall {
                     mesh: &bolt_mesh,
@@ -639,27 +715,35 @@ fn main() -> Result<()> {
             }
 
             let focus = [origin[0] + 0.4, base_y + 1.0, origin[2]];
-            let uniforms = build_uniforms(focus, 15.5, -3.05, 0.68, aspect, &cycle);
+            // Yaw -2.68 frames the entire Silverlight Valley & surrounding cliffs with 0% edge void.
+            let uniforms = build_uniforms(focus, 14.8, -2.68, 0.66, aspect, &cycle);
             let light_vp = shadow_renderer::build_light_view_proj(focus, uniforms.light_dir, 24.0);
             let is_day = cycle.time_of_day() == vrising_sim::world_time::TimeOfDay::Day;
             let fog_color = if is_day {
-                [0.14, 0.17, 0.21, 0.011]
+                [0.12, 0.15, 0.19, 0.012]
             } else {
-                [0.05, 0.07, 0.12, 0.018]
+                [0.04, 0.06, 0.11, 0.018]
             };
-            let (point_light_pos, point_light_color) =
-                if let Some(b) = bolts.iter().find(|b| b.alive) {
-                    (
-                        [b.position[0], b.position[1] + 0.35, b.position[2], 7.5],
-                        [0.95, 0.22, 0.92, 2.2],
-                    )
-                } else {
-                    ([0.0; 4], [0.0; 4])
-                };
+            let mut point_light_pos = [[0.0f32; 4]; 4];
+            let mut point_light_color = [[0.0f32; 4]; 4];
+            // Light 0: Active Shadowbolt crimson-violet spell glow.
+            if let Some(b) = bolts.iter().find(|b| b.alive) {
+                point_light_pos[0] = [b.position[0], b.position[1] + 0.35, b.position[2], 8.0];
+                point_light_color[0] = [0.96, 0.24, 0.94, 2.4];
+            }
+            // Light 1: Pulsing crimson Castle Heart Altar aura.
+            point_light_pos[1] = [heart_pos[0], heart_pos[1] + 0.3, heart_pos[2], 7.5];
+            point_light_color[1] = [0.95, 0.14, 0.18, 1.8 + (anim_t * 3.2).sin() * 0.4];
+
             let s_frame = shadow_renderer::ShadowFrameUniforms {
                 view_proj: uniforms.view_proj,
                 light_view_proj: light_vp,
-                camera_pos: uniforms.camera_pos,
+                camera_pos: [
+                    uniforms.camera_pos[0],
+                    uniforms.camera_pos[1],
+                    uniforms.camera_pos[2],
+                    anim_t,
+                ],
                 light_dir: uniforms.light_dir,
                 ambient: uniforms.ambient,
                 fog_color,
@@ -737,6 +821,35 @@ fn main() -> Result<()> {
                 if is_day { "DAY" } else { "NIGHT" }
             );
             let blood_frac = (0.88 - i as f32 * 0.004).clamp(0.35, 0.95);
+            // Floating 1:1 combat damage numbers rising above struck enemies.
+            let mut floating_damage = Vec::new();
+            for (idx, a) in agents.iter().enumerate() {
+                if a.health.value < a.health.max_health {
+                    let dmg_pos = [
+                        a.body.position[0],
+                        a.body.position[1] + 2.85 + ((i % 8) as f32 * 0.12),
+                        a.body.position[2],
+                    ];
+                    if let Some((sx, sy)) = hud::project_world_to_screen(
+                        &uniforms.view_proj,
+                        dmg_pos,
+                        args.width,
+                        args.height,
+                    ) {
+                        floating_damage.push(hud::FloatingDamage {
+                            screen_x: sx,
+                            screen_y: sy,
+                            text: if idx == 1 {
+                                "-120 CRIT!".into()
+                            } else {
+                                "-120".into()
+                            },
+                            alpha: 0.96,
+                            is_crit: idx == 1,
+                        });
+                    }
+                }
+            }
             let hud_state = hud::HudFrameState {
                 width: args.width,
                 height: args.height,
@@ -752,9 +865,13 @@ fn main() -> Result<()> {
                 cast_progress,
                 cast_label,
                 enemies,
+                floating_damage,
                 show_inventory: args.show_menus,
                 show_castle: args.show_menus,
                 show_spellbook: args.show_menus,
+                show_vblood: args.show_vblood_map,
+                show_world_map: args.show_vblood_map,
+                wolf_form: args.wolf_form,
                 castle_status: "CLAIMABLE (LVL 2)".into(),
                 castle_essence: 250,
                 gear_level: 34,
