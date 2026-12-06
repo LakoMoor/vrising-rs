@@ -1,0 +1,8 @@
+/target/
+evidence/decompiled/
+*.dll
+*.exe
+*.entities
+*.save
+*.gz
+*.pdb

@@ -1,0 +1,22 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/vrising-sim",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+rust-version = "1.99"
+
+[workspace.dependencies]
+# Reused verified leaf crates (math, DOTS ECS store, binary asset/scene parsers).
+# No approximate gameplay crates are depended on.
+rrising-math = { path = "../R-Rising/crates/rrising-math" }
+rrising-ecs = { path = "../R-Rising/crates/rrising-ecs" }
+rrising-content = { path = "../R-Rising/crates/rrising-content" }
+
+anyhow = "1"
+log = "0.4"
+serde_json = "1"

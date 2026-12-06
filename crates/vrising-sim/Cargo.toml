@@ -1,0 +1,17 @@
+[package]
+name = "vrising-sim"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "1:1 headless server & gameplay simulation port of V Rising v1.1.13.0-r99712-b17"
+
+[dependencies]
+anyhow.workspace = true
+log.workspace = true
+rrising-content.workspace = true
+rrising-ecs.workspace = true
+rrising-math.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
