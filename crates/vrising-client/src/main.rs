@@ -5,6 +5,7 @@ mod enemies;
 mod hud;
 mod play_window;
 mod scene_loader;
+mod shadow_renderer;
 mod vampire;
 
 use std::path::{Path, PathBuf};
@@ -176,6 +177,8 @@ fn main() -> Result<()> {
         });
     }
     let mut renderer = pollster::block_on(Renderer::new_offscreen(args.width, args.height))?;
+    let shadow_ren =
+        shadow_renderer::ShadowRenderer::new(renderer.device(), renderer.surface_format());
     let world = scene_loader::load_world_chunk(
         &renderer,
         &args.data_dir,
@@ -620,6 +623,21 @@ fn main() -> Result<()> {
 
             let focus = [origin[0] + 0.4, base_y + 1.0, origin[2]];
             let uniforms = build_uniforms(focus, 15.5, -3.05, 0.68, aspect, &cycle);
+            let light_vp = shadow_renderer::build_light_view_proj(focus, uniforms.light_dir, 24.0);
+            let is_day = cycle.time_of_day() == vrising_sim::world_time::TimeOfDay::Day;
+            let fog_color = if is_day {
+                [0.14, 0.17, 0.21, 0.011]
+            } else {
+                [0.05, 0.07, 0.12, 0.018]
+            };
+            let s_frame = shadow_renderer::ShadowFrameUniforms {
+                view_proj: uniforms.view_proj,
+                light_view_proj: light_vp,
+                camera_pos: uniforms.camera_pos,
+                light_dir: uniforms.light_dir,
+                ambient: uniforms.ambient,
+                fog_color,
+            };
 
             // Project living enemies into 2D screen-space for real V Rising 2D HP bars!
             let enemy_bars: Vec<(f32, f32, f32)> = agents
@@ -650,7 +668,7 @@ fn main() -> Result<()> {
                 height: args.height,
                 player_hp_frac: 0.92,
                 blood_frac: 0.78,
-                is_day: cycle.time_of_day() == vrising_sim::world_time::TimeOfDay::Day,
+                is_day,
                 day_progress: cycle.time_since_midnight() / cycle.day_duration_in_seconds,
                 cooldowns,
                 enemy_bars,
@@ -658,8 +676,15 @@ fn main() -> Result<()> {
             let hud_rects = hud_assets.build_rects(&hud_state);
             let overlays = hud_assets.overlay_draws(&hud_rects, hud_state.is_day);
 
-            let (w, h, rgba) =
-                renderer.render_to_image_with_overlay(&uniforms, &frame_draws, &overlays)?;
+            let (w, h, rgba) = shadow_ren.render_offscreen(
+                renderer.device(),
+                renderer.queue(),
+                args.width,
+                args.height,
+                &s_frame,
+                &frame_draws,
+                &overlays,
+            )?;
             if let Some(dir) = &args.capture_combat_gif_dir {
                 save_png(&dir.join(format!("frame_{i:03}.png")), w, h, rgba.clone())?;
             }

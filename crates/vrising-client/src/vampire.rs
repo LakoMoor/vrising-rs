@@ -83,7 +83,15 @@ impl VampireRig {
                 || ut.name.to_lowercase().contains("checker")
                 || ut.name.to_lowercase().contains("cape")
             {
-                rrising_render::texture::TextureData::flat("gothic_cloak", [48, 14, 20, 255])
+                rrising_render::texture::TextureData::flat("gothic_cloak", [58, 12, 18, 255])
+                    .upload(
+                        renderer.device(),
+                        renderer.queue(),
+                        renderer.device().features(),
+                    )?
+            } else if lower_path.contains("body") || lower_path.contains("vampire") {
+                // Dark gothic vampire tunic/armor styling instead of pale untextured clay.
+                rrising_render::texture::TextureData::flat("vampire_armor", [44, 42, 50, 255])
                     .upload(
                         renderer.device(),
                         renderer.queue(),
