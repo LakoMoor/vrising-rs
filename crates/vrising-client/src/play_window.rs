@@ -64,6 +64,11 @@ struct PlayState {
     show_vblood: bool,
     show_world_map: bool,
     wolf_form: bool,
+    blood_is_beast: bool,
+    blood_quality: u32,
+    sun: vrising_sim::sunburn::SunExposure,
+    player_hp: vrising_sim::damage::Health,
+    show_main_menu: bool,
     placed_heart_pos: Option<[f32; 3]>,
     castle_level: u32,
     castle_essence: u32,
@@ -234,6 +239,17 @@ impl ApplicationHandler for App {
             show_vblood: false,
             show_world_map: false,
             wolf_form: false,
+            blood_is_beast: false,
+            blood_quality: 92,
+            sun: vrising_sim::sunburn::SunExposure::default(),
+            player_hp: vrising_sim::damage::Health {
+                max_health: 350.0,
+                value: 350.0,
+                max_recovery_health: 350.0,
+                time_of_death: 0.0,
+                is_dead: false,
+            },
+            show_main_menu: false,
             placed_heart_pos: None,
             castle_level: 2,
             castle_essence: 250,
@@ -629,13 +645,29 @@ impl ApplicationHandler for App {
                     if is_day { "DAY" } else { "NIGHT" }
                 );
                 let claim_ok = can_claim(&s.castle_heart, &CastleRaidSettings::default(), 1);
+                let in_shadow = vrising_sim::sunburn::is_sheltered_in_valley_shadow(
+                    [s.player.position[0], s.player.position[2]],
+                    [142.5, 22.5],
+                );
+                let _ = s.sun.step(
+                    &s.cycle,
+                    in_shadow,
+                    dt,
+                    &mut s.player_hp,
+                    &s.player_stats,
+                    s.elapsed,
+                );
                 let hud_state = hud::HudFrameState {
                     width: w,
                     height: h,
-                    player_hp: 334.0,
-                    player_max_hp: 350.0,
+                    player_hp: s.player_hp.value,
+                    player_max_hp: s.player_hp.max_health,
                     blood_frac: (0.85 - (s.elapsed as f32 * 0.002)).clamp(0.2, 0.95),
-                    blood_quality: 92,
+                    blood_quality: s.blood_quality,
+                    blood_is_beast: s.blood_is_beast,
+                    sun_exposure: s.sun.exposure,
+                    sun_burning: s.sun.is_burning,
+                    show_main_menu: s.show_main_menu,
                     is_day,
                     day_progress,
                     time_label,

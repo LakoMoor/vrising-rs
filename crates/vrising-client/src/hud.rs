@@ -40,6 +40,7 @@ pub struct HudAssets {
     pub blood_orb_frame: Option<LoadedSprite>,
     pub blood_type_frame: Option<LoadedSprite>,
     pub blood_type_scholar: Option<LoadedSprite>,
+    pub blood_type_beast: Option<LoadedSprite>,
     pub hp_bg: Option<LoadedSprite>,
     pub hp_fill: Option<LoadedSprite>,
     pub hp_icon: Option<LoadedSprite>,
@@ -85,8 +86,10 @@ pub struct HudAssets {
     pub announcement_moon: Option<LoadedSprite>,
     pub ability_frame_hover: Option<LoadedSprite>,
     pub item_frame_hover: Option<LoadedSprite>,
-    // Real V Blood Boss Head Portraits
+    // Real V Blood Boss Head Portraits & Main Menu Sprites
     pub vblood_portraits: [Option<LoadedSprite>; 5],
+    pub menu_button: Option<LoadedSprite>,
+    pub banner_holder: Option<LoadedSprite>,
 }
 
 const WHITE_TEX_IDX: usize = 0;
@@ -169,6 +172,7 @@ impl HudAssets {
             blood_orb_frame: load_sp(HUD, 6353014464767545320),
             blood_type_frame: load_sp(HUD, 8696681198646477773),
             blood_type_scholar: load_sp(UI_I, 5625544688867059451),
+            blood_type_beast: load_sp(UI_I, 2248349602449389524),
             hp_bg: load_sp(HUD, 6577519527269186059),
             hp_fill: load_sp(HUD, 680355289098622668),
             hp_icon: load_sp(HUD, 3639097755490854395),
@@ -210,6 +214,8 @@ impl HudAssets {
             ability_frame_hover: load_sp(UI_A, 5099438647248321502),
             item_frame_hover: load_sp(HUD, 5572914237367360213),
             vblood_portraits,
+            menu_button: load_sp(HUD, 4046842063803537129),
+            banner_holder: load_sp(HUD, 5278863489369480450),
             textures,
             font,
         })
@@ -245,6 +251,10 @@ pub struct HudFrameState {
     pub player_max_hp: f32,
     pub blood_frac: f32,
     pub blood_quality: u32,
+    pub blood_is_beast: bool,
+    pub sun_exposure: f32,
+    pub sun_burning: bool,
+    pub show_main_menu: bool,
     pub is_day: bool,
     pub day_progress: f32,
     pub time_label: String,
@@ -279,6 +289,10 @@ impl Default for HudFrameState {
             player_max_hp: 350.0,
             blood_frac: 0.86,
             blood_quality: 92,
+            blood_is_beast: false,
+            sun_exposure: 0.0,
+            sun_burning: false,
+            show_main_menu: false,
             is_day: true,
             day_progress: 0.42,
             time_label: "14:20 DAY".into(),
@@ -367,6 +381,173 @@ impl HudAssets {
         let full_uv = [0.0, 0.0, 1.0, 1.0];
 
         // -----------------------------------------------------------------
+        // 0. 1:1 GOTHIC MAIN MENU (over live 3D Silverlight Valley camera)
+        // -----------------------------------------------------------------
+        if s.show_main_menu {
+            // Subtle dark gothic vignette backdrop
+            out.push(
+                WHITE_TEX_IDX,
+                UiQuad::tinted([0.0, 0.0, w, h], full_uv, [0.03, 0.02, 0.05, 0.46]),
+            );
+            let panel_w = 390.0;
+            let panel_h = 460.0;
+            let px = 64.0;
+            let py = (h - panel_h) * 0.5;
+            self.push_sprite_or_flat(
+                &mut out,
+                self.menu_bg,
+                [px, py, panel_w, panel_h],
+                [0.09, 0.07, 0.11, 0.94],
+            );
+            out.push_sprite(
+                self.banner_holder,
+                [px + panel_w * 0.5 - 88.0, py - 24.0, 176.0, 56.0],
+                [1.0, 1.0, 1.0, 0.96],
+            );
+            // Iconic Blood Orb emblem at top of menu
+            let ox = px + panel_w * 0.5 - 38.0;
+            let oy = py + 34.0;
+            out.push_sprite(
+                self.blood_orb_bg,
+                [ox, oy, 76.0, 76.0],
+                [0.22, 0.05, 0.07, 0.96],
+            );
+            if let Some(bf) = self.blood_orb_fill {
+                out.push(
+                    bf.tex_idx,
+                    UiQuad::tinted(
+                        [ox + 3.0, oy + 3.0, 70.0, 70.0],
+                        bf.uv,
+                        [0.95, 0.12, 0.16, 0.98],
+                    )
+                    .with_circle_mask(0.47)
+                    .with_vertical_fill(0.88),
+                );
+            }
+            out.push_sprite(
+                self.blood_orb_glass,
+                [ox + 2.0, oy + 2.0, 72.0, 72.0],
+                [1.0, 1.0, 1.0, 0.72],
+            );
+            out.push_sprite(
+                self.blood_orb_frame,
+                [ox - 6.0, oy - 6.0, 88.0, 88.0],
+                [1.0, 1.0, 1.0, 1.0],
+            );
+            out.push_sprite(
+                self.castle_line,
+                [px + 34.0, py + 158.0, panel_w - 68.0, 6.0],
+                [0.92, 0.75, 0.52, 0.92],
+            );
+
+            let buttons = [
+                "PLAY — SILVERLIGHT VALLEY",
+                "WOLF FORM PREVIEW",
+                "V BLOOD CARRIERS",
+                "EXIT TO DESKTOP",
+            ];
+            let mut txt = Vec::new();
+            self.font.push_text_centered(
+                &mut txt,
+                "V RISING",
+                px + panel_w * 0.5,
+                py + 118.0,
+                2.25,
+                [0.98, 0.86, 0.62, 1.0],
+            );
+            self.font.push_text_centered(
+                &mut txt,
+                "1:1 RUST EDITION  •  v1.1.13.0",
+                px + panel_w * 0.5,
+                py + 144.0,
+                0.92,
+                [0.88, 0.42, 0.44, 0.96],
+            );
+            for (bi, label) in buttons.iter().enumerate() {
+                let bx = px + 36.0;
+                let by = py + 180.0 + bi as f32 * 58.0;
+                let bw = panel_w - 72.0;
+                let bh = 44.0;
+                let hovered = s
+                    .cursor_pos
+                    .is_some_and(|[mx, my]| mx >= bx && mx <= bx + bw && my >= by && my <= by + bh);
+                let tint = if hovered || bi == 0 {
+                    [1.0, 0.82, 0.80, 0.98]
+                } else {
+                    [0.78, 0.76, 0.82, 0.92]
+                };
+                self.push_sprite_or_flat(&mut out, self.menu_button, [bx, by, bw, bh], tint);
+                self.font.push_text_centered(
+                    &mut txt,
+                    label,
+                    bx + bw * 0.5,
+                    by + 15.0,
+                    1.15,
+                    if bi == 0 {
+                        [1.0, 0.94, 0.78, 1.0]
+                    } else {
+                        [0.92, 0.88, 0.84, 0.96]
+                    },
+                );
+            }
+            self.font.push_text_centered(
+                &mut txt,
+                "wgpu 30 PBR • ACES • 2048x2048 PCF • Ghidra 12.2",
+                px + panel_w * 0.5,
+                py + panel_h - 26.0,
+                0.86,
+                [0.72, 0.68, 0.76, 0.90],
+            );
+            for q in txt {
+                out.push(FONT_TEX_IDX, q);
+            }
+            return out;
+        }
+
+        // -----------------------------------------------------------------
+        // 0B. SUNBURN WARNING VIGNETTE (when standing in daytime sunlight)
+        // -----------------------------------------------------------------
+        if s.sun_exposure > 0.15 {
+            let a = (s.sun_exposure * 0.42).clamp(0.0, 0.48);
+            let border = 26.0 + s.sun_exposure * 24.0;
+            let gold = [1.0, 0.68, 0.14, a];
+            out.push(
+                WHITE_TEX_IDX,
+                UiQuad::tinted([0.0, 0.0, w, border], full_uv, gold),
+            );
+            out.push(
+                WHITE_TEX_IDX,
+                UiQuad::tinted([0.0, h - border, w, border], full_uv, gold),
+            );
+            out.push(
+                WHITE_TEX_IDX,
+                UiQuad::tinted([0.0, border, border, h - 2.0 * border], full_uv, gold),
+            );
+            out.push(
+                WHITE_TEX_IDX,
+                UiQuad::tinted(
+                    [w - border, border, border, h - 2.0 * border],
+                    full_uv,
+                    gold,
+                ),
+            );
+            if s.sun_burning {
+                let mut txt = Vec::new();
+                self.font.push_text_centered(
+                    &mut txt,
+                    "BURNING IN SUNLIGHT — SEEK SHADOW!",
+                    cx,
+                    44.0,
+                    1.55,
+                    [1.0, 0.82, 0.28, 1.0],
+                );
+                for q in txt {
+                    out.push(FONT_TEX_IDX, q);
+                }
+            }
+        }
+
+        // -----------------------------------------------------------------
         // 1. OVERHEAD 1:1 ENEMY NAMEPLATES (behind HUD panels)
         // -----------------------------------------------------------------
         for e in &s.enemies {
@@ -449,6 +630,22 @@ impl HudAssets {
                 1.1,
                 [0.95, 0.35, 0.38, 0.98],
             );
+            // 1:1 V Rising Blood Feed execution prompt when enemy drops below 45% HP!
+            if e.hp_frac <= 0.45 && e.hp_frac > 0.0 {
+                let feed_txt = format!(
+                    "[F] FEED — {}% {}",
+                    e.blood_quality,
+                    if e.is_beast { "BEAST" } else { "SCHOLAR" }
+                );
+                self.font.push_text_centered(
+                    &mut txt,
+                    &feed_txt,
+                    e.screen_x,
+                    by - 30.0,
+                    1.15,
+                    [1.0, 0.26, 0.30, 1.0],
+                );
+            }
             for q in txt {
                 out.push(FONT_TEX_IDX, q);
             }
@@ -699,8 +896,13 @@ impl HudAssets {
             [cx - 17.0, orb_y + orb_sz - 24.0, 34.0, 34.0],
             [1.0, 1.0, 1.0, 0.98],
         );
+        let orb_badge = if s.blood_is_beast {
+            self.blood_type_beast
+        } else {
+            self.blood_type_scholar
+        };
         out.push_sprite(
-            self.blood_type_scholar,
+            orb_badge,
             [cx - 11.0, orb_y + orb_sz - 18.0, 22.0, 22.0],
             [1.0, 1.0, 1.0, 0.98],
         );

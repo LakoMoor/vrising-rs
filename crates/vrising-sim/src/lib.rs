@@ -9,4 +9,5 @@ pub mod damage;
 pub mod map_collision;
 pub mod movement;
 pub mod patrol;
+pub mod sunburn;
 pub mod world_time;

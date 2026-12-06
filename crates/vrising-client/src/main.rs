@@ -43,6 +43,9 @@ struct Args {
     show_menus: bool,
     show_vblood_map: bool,
     wolf_form: bool,
+    sunburn_demo: bool,
+    feed_demo: bool,
+    main_menu: bool,
     play: bool,
     time_of_day_seconds: f64,
 }
@@ -69,6 +72,9 @@ fn parse_args() -> Result<Args> {
     let mut show_menus = false;
     let mut show_vblood_map = false;
     let mut wolf_form = false;
+    let mut sunburn_demo = false;
+    let mut feed_demo = false;
+    let mut main_menu = false;
     let mut play = false;
     let mut time_of_day_seconds = 560.0f64; // bright midday by default
 
@@ -111,6 +117,9 @@ fn parse_args() -> Result<Args> {
             "--show-menus" => show_menus = true,
             "--show-vblood-map" => show_vblood_map = true,
             "--wolf-form" => wolf_form = true,
+            "--sunburn-demo" => sunburn_demo = true,
+            "--feed-demo" => feed_demo = true,
+            "--main-menu" => main_menu = true,
             "--play" => play = true,
             "--time" => time_of_day_seconds = it.next().context("--time")?.parse()?,
             other => anyhow::bail!("unknown argument: {other}"),
@@ -136,6 +145,9 @@ fn parse_args() -> Result<Args> {
         show_menus,
         show_vblood_map,
         wolf_form,
+        sunburn_demo,
+        feed_demo,
+        main_menu,
         play,
         time_of_day_seconds,
     })
@@ -690,6 +702,78 @@ fn main() -> Result<()> {
                 cutout: false,
             });
 
+            // Ground decals: crimson Cast Ring beneath Vampire + Blood Splatter beneath wounded enemies.
+            let mut ground_decals = Vec::new();
+            if player_state == enemies::AnimState::Cast || args.feed_demo {
+                ground_decals.push(Instance {
+                    model: [
+                        [1.25, 0.0, 0.0, 0.0],
+                        [0.0, 0.03, 0.0, 0.0],
+                        [0.0, 0.0, 1.25, 0.0],
+                        [player.position[0], base_y + 0.08, player.position[2], 1.0],
+                    ],
+                });
+            }
+            for a in &agents {
+                if a.health.value < a.health.max_health {
+                    ground_decals.push(Instance {
+                        model: [
+                            [1.05, 0.0, 0.0, 0.0],
+                            [0.0, 0.02, 0.0, 0.0],
+                            [0.0, 0.0, 1.05, 0.0],
+                            [a.body.position[0], base_y + 0.06, a.body.position[2], 1.0],
+                        ],
+                    });
+                }
+            }
+
+            // Blood Feed [F] crimson energy tether stream from wounded Wolf to Vampire!
+            let mut feed_tether_insts = Vec::new();
+            if args.feed_demo {
+                agents[0].health.value = 60.0; // Wounded <30% HP -> triggers [F] FEED prompt!
+                for k in 0..9 {
+                    let frac = (k as f32 + (anim_t * 2.5).fract()) / 9.0;
+                    let tx = agents[0].body.position[0]
+                        + (player.position[0] - agents[0].body.position[0]) * frac;
+                    let tz = agents[0].body.position[2]
+                        + (player.position[2] - agents[0].body.position[2]) * frac;
+                    let arc_y = base_y + 1.15 + (frac * std::f32::consts::PI).sin() * 0.65;
+                    let sz = 0.16 + (frac * std::f32::consts::PI).sin() * 0.10;
+                    feed_tether_insts.push(Instance {
+                        model: [
+                            [sz, 0.0, 0.0, 0.0],
+                            [0.0, sz, 0.0, 0.0],
+                            [0.0, 0.0, sz, 0.0],
+                            [tx, arc_y, tz, 1.0],
+                        ],
+                    });
+                }
+            }
+
+            // Sunburn scorching golden aura around Vampire when burning in direct daytime sun!
+            let mut sunburn_vfx_insts = Vec::new();
+            let sun_exposure_val = if args.sunburn_demo {
+                if i < 16 {
+                    ((i as f32 + 4.0) / 14.0).min(1.0)
+                } else {
+                    (1.0 - (i - 16) as f32 / 10.0).max(0.0)
+                }
+            } else {
+                0.0
+            };
+            let sun_burning_now = args.sunburn_demo && sun_exposure_val >= 0.72;
+            if sun_burning_now {
+                let s = 0.68 + (anim_t * 9.0).sin() * 0.10;
+                sunburn_vfx_insts.push(Instance {
+                    model: [
+                        [s, 0.0, 0.0, 0.0],
+                        [0.0, s * 1.6, 0.0, 0.0],
+                        [0.0, 0.0, s, 0.0],
+                        [player.position[0], base_y + 1.1, player.position[2], 1.0],
+                    ],
+                });
+            }
+
             let mut vfx_draws = Vec::new();
             vfx_draws.push(rrising_render::DrawCall {
                 mesh: &bolt_mesh,
@@ -697,6 +781,30 @@ fn main() -> Result<()> {
                 texture: &trail_tex.view,
                 cutout: false,
             });
+            if !ground_decals.is_empty() {
+                vfx_draws.push(rrising_render::DrawCall {
+                    mesh: &bolt_mesh,
+                    instances: &ground_decals,
+                    texture: &trail_tex.view,
+                    cutout: false,
+                });
+            }
+            if !feed_tether_insts.is_empty() {
+                vfx_draws.push(rrising_render::DrawCall {
+                    mesh: &bolt_mesh,
+                    instances: &feed_tether_insts,
+                    texture: &trail_tex.view,
+                    cutout: false,
+                });
+            }
+            if !sunburn_vfx_insts.is_empty() {
+                vfx_draws.push(rrising_render::DrawCall {
+                    mesh: &bolt_mesh,
+                    instances: &sunburn_vfx_insts,
+                    texture: &bolt_tex.view,
+                    cutout: false,
+                });
+            }
             if !trail_insts.is_empty() {
                 vfx_draws.push(rrising_render::DrawCall {
                     mesh: &bolt_mesh,
@@ -734,6 +842,19 @@ fn main() -> Result<()> {
             // Light 1: Pulsing crimson Castle Heart Altar aura.
             point_light_pos[1] = [heart_pos[0], heart_pos[1] + 0.3, heart_pos[2], 7.5];
             point_light_color[1] = [0.95, 0.14, 0.18, 1.8 + (anim_t * 3.2).sin() * 0.4];
+            // Light 2: Golden solar scorch light during Sunburn OR crimson Blood Feed light.
+            if sun_burning_now {
+                point_light_pos[2] = [player.position[0], base_y + 1.4, player.position[2], 9.0];
+                point_light_color[2] = [1.0, 0.72, 0.18, 2.8];
+            } else if args.feed_demo {
+                point_light_pos[2] = [
+                    0.5 * (player.position[0] + agents[0].body.position[0]),
+                    base_y + 1.4,
+                    0.5 * (player.position[2] + agents[0].body.position[2]),
+                    8.5,
+                ];
+                point_light_color[2] = [1.0, 0.10, 0.16, 2.6];
+            }
 
             let s_frame = shadow_renderer::ShadowFrameUniforms {
                 view_proj: uniforms.view_proj,
@@ -853,10 +974,14 @@ fn main() -> Result<()> {
             let hud_state = hud::HudFrameState {
                 width: args.width,
                 height: args.height,
-                player_hp: 328.0,
+                player_hp: if sun_burning_now { 246.0 } else { 328.0 },
                 player_max_hp: 350.0,
-                blood_frac,
-                blood_quality: 92,
+                blood_frac: if args.feed_demo { 0.98 } else { blood_frac },
+                blood_quality: if args.feed_demo { 68 } else { 92 },
+                blood_is_beast: args.feed_demo,
+                sun_exposure: sun_exposure_val,
+                sun_burning: sun_burning_now,
+                show_main_menu: args.main_menu,
                 is_day,
                 day_progress,
                 time_label,

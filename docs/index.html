@@ -514,7 +514,7 @@
 
       <div class="metrics">
         <div class="metric">
-          <div class="metric-val">10 / 10</div>
+          <div class="metric-val">11 / 11</div>
           <div class="metric-lbl">Oracle &amp; Ghidra Tests</div>
         </div>
         <div class="metric">
@@ -587,6 +587,27 @@
         <button class="filter-btn" onclick="filterShots('gif', this)">Animated GIFs</button>
       </div>
       <div class="gallery" id="galleryGrid">
+        <article class="shot" data-cat="ui">
+          <img src="media/main_menu.png" alt="1:1 Gothic Main Menu over live 3D Silverlight Valley" onclick="openLightbox(this.src)" />
+          <div class="shot-body">
+            <h3>1:1 Gothic Main Menu</h3>
+            <p>Original V Rising title menu sprites (<code>ButtonNew02_Normal</code>, <code>BloodOrb</code>, <code>Banner_Holder_01</code>) rendered over the live 3D Silverlight Valley camera.</p>
+          </div>
+        </article>
+        <article class="shot" data-cat="graphics ui gif">
+          <img src="media/blood_feed.gif" alt="Blood Feed [F] execution tether and Beast blood absorption" onclick="openLightbox(this.src)" />
+          <div class="shot-body">
+            <h3>Blood Feed [F] &amp; Ground Decals (GIF)</h3>
+            <p><code>[F] FEED — 68% BEAST</code> prompt, glowing crimson blood tether stream, ground cast rings, and live Blood Pool Globe transfer to 68% Beast blood.</p>
+          </div>
+        </article>
+        <article class="shot" data-cat="graphics ui gif">
+          <img src="media/sunburn.gif" alt="Sunburn solar damage and cliff shadow shelter" onclick="openLightbox(this.src)" />
+          <div class="shot-body">
+            <h3>Sunburn &amp; Shadow Shelter (GIF)</h3>
+            <p>Decompiled <code>TakeSunDamage</code> (<code>0x187eb4100</code>) — scorching golden sunburn aura, HUD warning vignette, and cooling in cliff shadow.</p>
+          </div>
+        </article>
         <article class="shot" data-cat="graphics ui">
           <img src="media/pbr_aces_hud.png" alt="Cook-Torrance PBR, ACES, dynamic spell light, and complete 1:1 HUD" onclick="openLightbox(this.src)" />
           <div class="shot-body">
@@ -688,6 +709,12 @@
               <td><code>CastleHeartHelpers.GetClaimReason</code> / <code>CanClaim</code></td>
               <td><code>0x18825b030</code> / <code>0x18825b230</code></td>
               <td><code>vrising_sim::castle</code></td>
+              <td><span class="badge-ok">1:1 Verified</span></td>
+            </tr>
+            <tr>
+              <td><code>TakeDamageInSunSystem_Shared.TakeSunDamage</code></td>
+              <td><code>0x187eb4100</code></td>
+              <td><code>vrising_sim::sunburn</code></td>
               <td><span class="badge-ok">1:1 Verified</span></td>
             </tr>
             <tr>
