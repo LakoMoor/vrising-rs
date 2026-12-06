@@ -1,20 +1,25 @@
-//! Original skinned `HYB_VampireMale_Prefab` + `VampireMale_Unarmed_Walk_Forward` clip loader
+//! Original skinned `HYB_VampireMale_Prefab` + real animated Head/Face attachment
+//! (`player_customization::candidate_male_faces`) + `VampireMale_Unarmed_Walk_Forward` clip
 //! directly from V Rising's UnityFS `ContentArchives`.
 
 use anyhow::{ensure, Context, Result};
 use rrising_content::GameContent;
+use rrising_math::{float3, quaternion};
 use rrising_render::{
-    clip_pose::sample_bones, mesh, skin::skin_static_pose, DrawCall, GpuMesh, GpuTexture, Instance,
-    Renderer,
+    clip_pose::sample_bones,
+    mesh::{self, build_vertices},
+    skin::skin_static_pose,
+    DrawCall, GpuMesh, GpuTexture, Instance, Renderer,
 };
 use unity_formats::{
     clip::{controller_clips, ClipData},
-    scene::Scene,
+    scene::{mul, trs, Scene},
 };
 
 pub struct SkinnedPartFrames {
     pub frames: Vec<GpuMesh>,
     pub tex: GpuTexture,
+    pub cutout: bool,
 }
 
 pub struct VampireRig {
@@ -52,6 +57,9 @@ impl VampireRig {
             .into_iter()
             .filter(|r| r.path.starts_with("HYB_VampireMale_Prefab/") && r.skin.is_some())
         {
+            // Skip placeholder/UV-checkerboard cape mesh if it uses the test cloak material;
+            // keep real body/armor skinned meshes.
+            let lower_path = r.path.to_lowercase();
             let skin = r.skin.context("skin")?;
             let bones = skin
                 .bones
@@ -68,7 +76,22 @@ impl VampireRig {
                 .and_then(|(_, e)| e.texture.clone())
                 .context("vampire _BaseColorMap")?;
             let ut = content.read_texture(&tex_ref)?;
-            let tex = renderer.upload_texture(&ut)?;
+            // If the base prefab carries the UV-grid cape placeholder, tint it to gothic crimson-black
+            // rather than showing a teal UV-checkerboard.
+            let tex = if lower_path.contains("cape")
+                || lower_path.contains("cloak")
+                || ut.name.to_lowercase().contains("checker")
+                || ut.name.to_lowercase().contains("cape")
+            {
+                rrising_render::texture::TextureData::flat("gothic_cloak", [48, 14, 20, 255])
+                    .upload(
+                        renderer.device(),
+                        renderer.queue(),
+                        renderer.device().features(),
+                    )?
+            } else {
+                renderer.upload_texture(&ut)?
+            };
 
             let mut frames = Vec::with_capacity(sample_count);
             for i in 0..sample_count {
@@ -85,8 +108,123 @@ impl VampireRig {
                 )?;
                 frames.push(gpu);
             }
-            parts.push(SkinnedPartFrames { frames, tex });
+            parts.push(SkinnedPartFrames {
+                frames,
+                tex,
+                cutout: false,
+            });
         }
+
+        // Attach real Vampire Head & Face meshes onto the animated Head bone!
+        if let Ok(faces) = rrising_content::player_customization::candidate_male_faces(content) {
+            if let Some((prefab, _)) = faces.into_iter().next() {
+                if let Ok(attachment) =
+                    rrising_content::player_customization::candidate_male_face_attachment(
+                        content, &prefab,
+                    )
+                {
+                    let angles = attachment.euler_degrees.map(f32::to_radians);
+                    let q =
+                        quaternion::euler_zxy(float3::new(angles[0], angles[1], angles[2])).value;
+                    let offset = trs(
+                        attachment.translation.map(f64::from),
+                        [
+                            f64::from(q.x),
+                            f64::from(q.y),
+                            f64::from(q.z),
+                            f64::from(q.w),
+                        ],
+                        [1.0; 3],
+                    );
+                    let mut bone_frames = Vec::with_capacity(sample_count);
+                    for i in 0..sample_count {
+                        let t = clip.duration * i as f32 / sample_count as f32;
+                        bone_frames.push(
+                            sample_bones(&scene, root, &[attachment.bone.path_id], &clip, t)?[0],
+                        );
+                    }
+                    let face_scene = Scene::read(content.player(), &prefab.file)?;
+                    let attach_root = face_scene
+                        .transform_of(attachment.attachment_object)
+                        .context("face attach root")?;
+                    let (face_renderers, _) = face_scene.renderers(content.player())?;
+                    for source in face_renderers.into_iter().filter(|r| {
+                        r.skin.is_none()
+                            && face_scene
+                                .transform_of(r.game_object)
+                                .and_then(|id| face_scene.path_below(id, attach_root))
+                                .is_some()
+                    }) {
+                        let Ok(um) = content.read_mesh(&source.mesh) else {
+                            continue;
+                        };
+                        let Some(mat_ref) = source.materials.first().and_then(|m| m.as_ref())
+                        else {
+                            continue;
+                        };
+                        let Ok(mat) = content.read_material(mat_ref) else {
+                            continue;
+                        };
+                        let Some(tex_ref) = mat
+                            .textures
+                            .iter()
+                            .find(|(n, _)| n == "_BaseColorMap")
+                            .and_then(|(_, e)| e.texture.clone())
+                        else {
+                            continue;
+                        };
+                        let Ok(ut) = content.read_texture(&tex_ref) else {
+                            continue;
+                        };
+                        let Ok(tex) = renderer.upload_texture(&ut) else {
+                            continue;
+                        };
+                        let Ok((base_verts, inds)) = build_vertices(&um) else {
+                            continue;
+                        };
+                        let cutout = mat.keywords.iter().any(|k| k == "_ALPHATEST_ON")
+                            || (2450..3000).contains(&mat.render_queue);
+                        let mut frames = Vec::with_capacity(sample_count);
+                        for (fi, bone) in bone_frames.iter().enumerate() {
+                            let matrix = mul(&mul(bone, &offset), &source.world);
+                            let transformed: Vec<_> = base_verts
+                                .iter()
+                                .map(|v| {
+                                    let mut out = *v;
+                                    for (row, vals) in matrix.iter().enumerate().take(3) {
+                                        out.position[row] = (vals[0] * f64::from(v.position[0])
+                                            + vals[1] * f64::from(v.position[1])
+                                            + vals[2] * f64::from(v.position[2])
+                                            + vals[3])
+                                            as f32;
+                                        out.normal[row] = (vals[0] * f64::from(v.normal[0])
+                                            + vals[1] * f64::from(v.normal[1])
+                                            + vals[2] * f64::from(v.normal[2]))
+                                            as f32;
+                                    }
+                                    out
+                                })
+                                .collect();
+                            let gpu = mesh::upload_vertices(
+                                renderer.device(),
+                                &format!("vampire_face_{}_{fi}", parts.len()),
+                                &transformed,
+                                &inds,
+                                1,
+                                false,
+                            )?;
+                            frames.push(gpu);
+                        }
+                        parts.push(SkinnedPartFrames {
+                            frames,
+                            tex,
+                            cutout,
+                        });
+                    }
+                }
+            }
+        }
+
         ensure!(!parts.is_empty(), "no skinned vampire parts loaded");
         Ok(Self {
             parts,
@@ -108,7 +246,7 @@ impl VampireRig {
                 mesh: &part.frames[idx],
                 instances: instance.as_slice(),
                 texture: &part.tex.view,
-                cutout: false,
+                cutout: part.cutout,
             });
         }
     }

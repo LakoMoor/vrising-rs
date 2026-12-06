@@ -3,6 +3,7 @@
 //! Every module in this crate is backed by pinned IL2CPP v31 metadata, Ghidra 12.2 VA evidence,
 //! and differential tests against `VRisingServer.exe` or native x86-64 replays.
 
+pub mod castle;
 pub mod damage;
 pub mod map_collision;
 pub mod movement;

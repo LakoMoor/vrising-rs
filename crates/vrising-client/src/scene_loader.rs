@@ -34,7 +34,9 @@ pub struct LoadedWorld {
     pub batches: Vec<DrawBatch>,
     #[allow(dead_code)]
     pub collision: TileCollisionMap,
+    #[allow(dead_code)]
     pub bounds_min: [f32; 3],
+    #[allow(dead_code)]
     pub bounds_max: [f32; 3],
     pub resolved_instances: usize,
     pub blocked_tiles: usize,
@@ -54,6 +56,7 @@ impl LoadedWorld {
             .collect()
     }
 
+    #[allow(dead_code)]
     pub fn center(&self) -> [f32; 3] {
         [
             0.5 * (self.bounds_min[0] + self.bounds_max[0]),
@@ -363,8 +366,9 @@ pub fn load_world_chunk(
                 (Some("Material"), Some("Mesh")) => (b, a),
                 _ => continue,
             };
+            let serialized = i32::try_from(sc.unmanaged.len() + j + 1)?;
             tables.insert(
-                (j as i32) + 1,
+                serialized,
                 ArrayTable {
                     meshes: m_idx.into_iter().map(resolve).collect(),
                     materials: mat_idx.into_iter().map(resolve).collect(),
@@ -532,21 +536,43 @@ pub fn load_world_chunk(
         }
     }
 
-    // Load 1:1 tile collision & heights into `vrising_sim::map_collision::TileCollisionMap`.
+    // Load 1:1 tile collision & heights into `vrising_sim::map_collision::TileCollisionMap`
+    // from both the client scene AND matching server scene (where dense TileBlobs live).
     let mut collision = TileCollisionMap::new();
     let mut blocked_tiles = 0usize;
+    let mut height_tiles = 0usize;
     let mut tile_cat = TileTemplateCatalog::default();
-    if let Ok((flags, heights)) = tile_cat.collect_scene_collision_and_heights(&scene, &layouts) {
-        for (tile, bits) in flags {
-            collision.insert_flags(tile, bits);
-            if bits != 0 {
-                blocked_tiles += 1;
+    let mut ingest_tiles = |sf: &SceneFile, ly: &TypeLayouts| {
+        if let Ok((flags, heights)) = tile_cat.collect_scene_collision_and_heights(sf, ly) {
+            for (tile, bits) in flags {
+                collision.insert_flags(tile, bits);
+                if bits != 0 {
+                    blocked_tiles += 1;
+                }
+            }
+            for (tile, h) in heights {
+                collision.insert_height(tile, h);
+                height_tiles += 1;
             }
         }
-        for (tile, h) in heights {
-            collision.insert_height(tile, h);
+    };
+    ingest_tiles(&scene, &layouts);
+    // Also ingest server-side TileBlobs for the same scene GUID if present.
+    let server_scenes = Path::new(
+        r"e:\Games\steamapps\common\VRising\VRising_Server\VRisingServer_Data\StreamingAssets\EntityScenes",
+    );
+    let server_layouts_path = std::env::temp_dir().join("rrising-server-type-layouts.json");
+    if let (Some(fname), Ok(srv_bytes)) =
+        (scene_path.file_name(), std::fs::read(&server_layouts_path))
+    {
+        if let Ok(srv_layouts) = TypeLayouts::from_server_json(&srv_bytes) {
+            let srv_scene_path = server_scenes.join(fname);
+            if let Ok(srv_sf) = SceneFile::open(&srv_scene_path) {
+                ingest_tiles(&srv_sf, &srv_layouts);
+            }
         }
     }
+    log::info!("ingested {blocked_tiles} blocked tiles and {height_tiles} height samples");
 
     // Optional visual overlay of 1:1 Ghidra `TileCollisionMap` blocked tiles.
     if show_collision_overlay && blocked_tiles > 0 {

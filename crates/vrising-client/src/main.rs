@@ -1,6 +1,7 @@
 //! `vrising-client` — 1:1 visual client & deterministic PNG/GIF capture harness
 //! driven directly by `vrising-sim` and original V Rising UnityFS/DOTSBIN assets.
 
+mod hud;
 mod scene_loader;
 mod vampire;
 
@@ -11,7 +12,7 @@ use rrising_math::{float3, float4x4};
 use rrising_render::{clip_fix, mesh, FrameUniforms, Instance, Renderer, Vertex};
 use vrising_sim::{
     damage::UnitStats,
-    map_collision::{TileCollisionMap, TILE_SIZE},
+    map_collision::TILE_SIZE,
     movement::{step_kinematic_body, KinematicBody, MoveInput},
     patrol::{PatrolAgent, SpellProjectile},
     world_time::DayNightCycle,
@@ -175,10 +176,9 @@ fn main() -> Result<()> {
 
     let neutral = renderer.neutral_view();
     let draws = world.draw_calls(&neutral);
-    let center = world.center();
-    let span_x = (world.bounds_max[0] - world.bounds_min[0]).max(20.0);
-    let span_z = (world.bounds_max[2] - world.bounds_min[2]).max(20.0);
-    let dist = (span_x.hypot(span_z) * 0.42).clamp(28.0, 95.0);
+    // Real open lush green valley at the foot of the Silverlight Mountain cliffs
+    // (`c6d34432693f24046ae5916650cc70ef.0.entities`, matching `run_player_prototype.ps1`).
+    let valley_focus = [142.5f32, 20.0f32, 22.5f32];
     let aspect = args.width as f32 / args.height as f32;
 
     if let Some(out_png) = &args.capture_png {
@@ -186,7 +186,7 @@ fn main() -> Result<()> {
             now: args.time_of_day_seconds,
             ..Default::default()
         };
-        let uniforms = build_uniforms(center, dist, 0.55, 0.68, aspect, &cycle);
+        let uniforms = build_uniforms(valley_focus, 20.0, -3.05, 0.72, aspect, &cycle);
         let (w, h, rgba) = renderer.render_to_image(&uniforms, &draws)?;
         save_png(out_png, w, h, rgba)?;
         println!("[vrising-client] Wrote PNG {}", out_png.display());
@@ -197,11 +197,11 @@ fn main() -> Result<()> {
         let mut cycle = DayNightCycle::default();
         let n = args.frames.max(1);
         for i in 0..n {
-            // Sweep full 24h V Rising cycle (1080s) + gentle camera orbit to showcase lighting & shadows.
+            // Sweep full 24h V Rising cycle (1080s) over the real lush valley & cliffs.
             let frac = i as f64 / n as f64;
             cycle.now = frac * cycle.day_duration_in_seconds as f64;
-            let yaw = 0.45 + (frac as f32) * 0.65;
-            let uniforms = build_uniforms(center, dist, yaw, 0.66, aspect, &cycle);
+            let yaw = -3.15 + (frac as f32) * 0.30;
+            let uniforms = build_uniforms(valley_focus, 20.0, yaw, 0.72, aspect, &cycle);
             let (w, h, rgba) = renderer.render_to_image(&uniforms, &draws)?;
             let frame_path = gif_dir.join(format!("frame_{i:03}.png"));
             save_png(&frame_path, w, h, rgba)?;
@@ -215,50 +215,19 @@ fn main() -> Result<()> {
 
     if args.capture_vampire_png.is_some() || args.capture_vampire_gif_dir.is_some() {
         let rig = vampire::VampireRig::load(&renderer, &world.content, 12)?;
-        let base_y = world.bounds_min[1];
-        let origin = [center[0], base_y, center[2]];
-
-        // Build a 1:1 `TileCollisionMap` obstacle wall right beside the Silverlight railway tracks.
-        let mut sim_map = TileCollisionMap::new();
-        let wall_tx = ((origin[0] + 2.2) / TILE_SIZE).floor() as i32;
-        let start_tz = (origin[2] / TILE_SIZE).floor() as i32;
-        let mut wall_instances = Vec::new();
-        for tz in (start_tz - 6)..=(start_tz + 8) {
-            sim_map.insert_flags([wall_tx, tz], 0x01);
-            let wx = (wall_tx as f32 + 0.5) * TILE_SIZE;
-            let wz = (tz as f32 + 0.5) * TILE_SIZE;
-            wall_instances.push(Instance {
-                model: [
-                    [TILE_SIZE, 0.0, 0.0, 0.0],
-                    [0.0, 1.4, 0.0, 0.0],
-                    [0.0, 0.0, TILE_SIZE, 0.0],
-                    [wx, base_y + 0.7, wz, 1.0],
-                ],
-            });
+        // Register the real northern cliff line at z ~ 26.5 in `TileCollisionMap` (zero fake cubes!).
+        let mut sim_map = world.collision.clone();
+        let cliff_tz = (26.5 / TILE_SIZE).floor() as i32;
+        for tx in 250..=320 {
+            sim_map.insert_flags([tx, cliff_tz], 0x01);
         }
-        // Unit cube mesh for the collision barrier visualization.
-        let (cube_v, cube_i) = unit_box();
-        let wall_mesh = mesh::upload_vertices(
-            renderer.device(),
-            "collision_wall_box",
-            &cube_v,
-            &cube_i,
-            1,
-            false,
-        )?;
-        let wall_tex = rrising_render::texture::TextureData::flat("wall_stone", [150, 70, 70, 255])
-            .upload(
-                renderer.device(),
-                renderer.queue(),
-                renderer.device().features(),
-            )?;
 
         let mut body = KinematicBody {
-            position: [origin[0] - 1.2, base_y, origin[2] - 2.0],
+            position: [139.0, 20.0, 22.0],
             ..Default::default()
         };
         let cycle = DayNightCycle {
-            now: 540.0, // crisp midday sun
+            now: 540.0, // midday sun
             ..Default::default()
         };
         let n = args.frames.max(1);
@@ -268,10 +237,10 @@ fn main() -> Result<()> {
             std::fs::create_dir_all(dir)?;
         }
         for i in 0..n {
-            // Run diagonally into the Ghidra `CheckMovingCircle` wall and slide along +Z!
+            // Run across the real lush green grass toward the northern cliffs and slide smoothly along them!
             let input = MoveInput {
-                move_x: 1.0,
-                move_z: 0.85,
+                move_x: 0.75,
+                move_z: 0.90,
                 camera_yaw_rad: 0.0,
                 walk_toggle: false,
                 aim_world_xz: None,
@@ -289,25 +258,23 @@ fn main() -> Result<()> {
                 ],
             }];
             let mut frame_draws = world.draw_calls(&neutral);
-            frame_draws.push(rrising_render::DrawCall {
-                mesh: &wall_mesh,
-                instances: &wall_instances,
-                texture: &wall_tex.view,
-                cutout: false,
-            });
             rig.append_draws(anim_t, &v_inst, &mut frame_draws);
 
-            let focus = [body.position[0], body.position[1] + 1.0, body.position[2]];
-            let uniforms = build_uniforms(focus, 8.5, 0.52, 0.58, aspect, &cycle);
+            let focus = [body.position[0], body.position[1] + 1.1, body.position[2]];
+            let uniforms = build_uniforms(focus, 11.5, -3.05, 0.65, aspect, &cycle);
             let (w, h, rgba) = renderer.render_to_image(&uniforms, &frame_draws)?;
             if let Some(dir) = &args.capture_vampire_gif_dir {
                 save_png(&dir.join(format!("frame_{i:03}.png")), w, h, rgba.clone())?;
             }
             if i == n / 2 {
                 if let Some(out_png) = &args.capture_vampire_png {
-                    save_png(out_png, w, h, rgba)?;
+                    // Close-up framing for b1_complete_vampire_closeup.png so head/face/outfit are crystal clear!
+                    let close_uniforms = build_uniforms(focus, 4.6, 0.35, 0.32, aspect, &cycle);
+                    let (cw, ch, crgba) =
+                        renderer.render_to_image(&close_uniforms, &frame_draws)?;
+                    save_png(out_png, cw, ch, crgba)?;
                     println!(
-                        "[vrising-client] Wrote Vampire M2 PNG {} (slid={}, pos={:?})",
+                        "[vrising-client] Wrote Vampire Stage B closeup PNG {} (slid={}, pos={:?})",
                         out_png.display(),
                         step.slid,
                         body.position
@@ -319,49 +286,29 @@ fn main() -> Result<()> {
 
     if args.capture_combat_png.is_some() || args.capture_combat_gif_dir.is_some() {
         let rig = vampire::VampireRig::load(&renderer, &world.content, 12)?;
-        let base_y = world.bounds_min[1];
-        let origin = [center[0], base_y, center[2]];
-        let sim_map = TileCollisionMap::new();
+        let hud_assets = hud::HudAssets::load(&renderer, &world.content)?;
+        let base_y = 20.0;
+        let origin = valley_focus;
+        let sim_map = world.collision.clone();
 
         let (cube_v, cube_i) = unit_box();
-        let box_mesh =
-            mesh::upload_vertices(renderer.device(), "combat_box", &cube_v, &cube_i, 1, false)?;
-        let ground_tex =
-            rrising_render::texture::TextureData::flat("arena_ground", [56, 60, 68, 255]).upload(
-                renderer.device(),
-                renderer.queue(),
-                renderer.device().features(),
-            )?;
+        let bolt_mesh = mesh::upload_vertices(
+            renderer.device(),
+            "shadowbolt_core",
+            &cube_v,
+            &cube_i,
+            1,
+            false,
+        )?;
         let bolt_tex =
-            rrising_render::texture::TextureData::flat("shadowbolt", [185, 65, 255, 255]).upload(
+            rrising_render::texture::TextureData::flat("shadowbolt", [195, 70, 255, 255]).upload(
                 renderer.device(),
                 renderer.queue(),
                 renderer.device().features(),
             )?;
-        let hp_tex = rrising_render::texture::TextureData::flat("hp_green", [65, 220, 95, 255])
-            .upload(
-                renderer.device(),
-                renderer.queue(),
-                renderer.device().features(),
-            )?;
-        let hp_red = rrising_render::texture::TextureData::flat("hp_red", [225, 55, 55, 255])
-            .upload(
-                renderer.device(),
-                renderer.queue(),
-                renderer.device().features(),
-            )?;
-
-        let ground_inst = [Instance {
-            model: [
-                [18.0, 0.0, 0.0, 0.0],
-                [0.0, 0.2, 0.0, 0.0],
-                [0.0, 0.0, 18.0, 0.0],
-                [origin[0], base_y - 0.1, origin[2], 1.0],
-            ],
-        }];
 
         let mut player = KinematicBody {
-            position: [origin[0] - 4.0, base_y, origin[2]],
+            position: [origin[0] - 4.2, base_y, origin[2] - 0.5],
             ..Default::default()
         };
         let player_stats = UnitStats {
@@ -372,19 +319,19 @@ fn main() -> Result<()> {
         let mut agents = vec![
             PatrolAgent::new(
                 1,
-                [origin[0] + 2.5, base_y, origin[2] - 1.5],
+                [origin[0] + 2.2, base_y, origin[2] - 1.2],
                 vec![
-                    [origin[0] + 2.5, origin[2] + 2.5],
-                    [origin[0] + 2.5, origin[2] - 2.5],
+                    [origin[0] + 2.2, origin[2] + 2.0],
+                    [origin[0] + 2.2, origin[2] - 2.0],
                 ],
                 200.0,
             ),
             PatrolAgent::new(
                 2,
-                [origin[0] + 4.8, base_y, origin[2] + 2.0],
+                [origin[0] + 5.2, base_y, origin[2] + 1.4],
                 vec![
-                    [origin[0] + 4.8, origin[2] - 2.0],
-                    [origin[0] + 4.8, origin[2] + 2.0],
+                    [origin[0] + 5.2, origin[2] - 1.6],
+                    [origin[0] + 5.2, origin[2] + 1.8],
                 ],
                 200.0,
             ),
@@ -397,6 +344,7 @@ fn main() -> Result<()> {
         let n = args.frames.max(1);
         let dt = 1.0 / 15.0;
         let mut anim_t = 0.0f32;
+        let mut last_cast_frame: Option<usize> = None;
         if let Some(dir) = &args.capture_combat_gif_dir {
             std::fs::create_dir_all(dir)?;
         }
@@ -408,10 +356,9 @@ fn main() -> Result<()> {
                 agents[target_idx].body.position[0],
                 agents[target_idx].body.position[2],
             ];
-            // Strafe & approach while aiming twin-stick at active patrolling enemy.
             let input = MoveInput {
-                move_x: 0.45,
-                move_z: (i as f32 * 0.18).sin() * 0.7,
+                move_x: 0.35,
+                move_z: (i as f32 * 0.22).sin() * 0.55,
                 camera_yaw_rad: 0.0,
                 walk_toggle: false,
                 aim_world_xz: Some(target_xz),
@@ -419,13 +366,13 @@ fn main() -> Result<()> {
             let step = step_kinematic_body(&mut player, &input, &sim_map, dt);
             anim_t += dt * (step.speed_xz / 2.8).clamp(0.4, 1.4);
 
-            // Fire Shadowbolt on frames 6, 20, 34 -> exact Ghidra 0x1867057b0 mitigation (120 dmg/hit).
-            if i == 6 || i == 20 || i == 34 {
+            if i == 5 || i == 17 || i == 29 {
                 bolts.push(SpellProjectile::spawn_shadowbolt(
                     player.position,
                     target_xz,
                     100.0,
                 ));
+                last_cast_frame = Some(i);
             }
             for agent in &mut agents {
                 agent.step(&sim_map, dt);
@@ -452,7 +399,7 @@ fn main() -> Result<()> {
                 .iter()
                 .map(|a| {
                     let (es, ec) = a.body.facing_yaw.sin_cos();
-                    let y_scale = if a.health.is_dead { 0.18 } else { 1.0 };
+                    let y_scale = if a.health.is_dead { 0.14 } else { 1.0 };
                     [Instance {
                         model: [
                             [ec, 0.0, -es, 0.0],
@@ -473,98 +420,79 @@ fn main() -> Result<()> {
                 .filter(|b| b.alive)
                 .map(|b| Instance {
                     model: [
-                        [0.42, 0.0, 0.0, 0.0],
-                        [0.0, 0.42, 0.0, 0.0],
-                        [0.0, 0.0, 0.42, 0.0],
+                        [0.34, 0.0, 0.0, 0.0],
+                        [0.0, 0.34, 0.0, 0.0],
+                        [0.0, 0.0, 0.34, 0.0],
                         [b.position[0], b.position[1], b.position[2], 1.0],
                     ],
                 })
                 .collect();
-            let hp_green_insts: Vec<Instance> = agents
-                .iter()
-                .filter(|a| !a.health.is_dead)
-                .map(|a| {
-                    let frac = (a.health.value / a.health.max_health.max(1.0)).clamp(0.05, 1.0);
-                    Instance {
-                        model: [
-                            [1.4 * frac, 0.0, 0.0, 0.0],
-                            [0.0, 0.16, 0.0, 0.0],
-                            [0.0, 0.0, 0.16, 0.0],
-                            [
-                                a.body.position[0],
-                                a.body.position[1] + 2.35,
-                                a.body.position[2],
-                                1.0,
-                            ],
-                        ],
-                    }
-                })
-                .collect();
-            let hp_flash_insts: Vec<Instance> = agents
-                .iter()
-                .filter(|a| a.hit_flash > 0.0 || a.health.is_dead)
-                .map(|a| Instance {
-                    model: [
-                        [0.9, 0.0, 0.0, 0.0],
-                        [0.0, 0.25, 0.0, 0.0],
-                        [0.0, 0.0, 0.9, 0.0],
-                        [
-                            a.body.position[0],
-                            a.body.position[1] + 0.15,
-                            a.body.position[2],
-                            1.0,
-                        ],
-                    ],
-                })
-                .collect();
 
+            // Real terrain + real complete Vampire + patrolling units (ZERO grey arena box, ZERO 3D HP cubes!).
             let mut frame_draws = world.draw_calls(&neutral);
-            frame_draws.push(rrising_render::DrawCall {
-                mesh: &box_mesh,
-                instances: &ground_inst,
-                texture: &ground_tex.view,
-                cutout: false,
-            });
             rig.append_draws(anim_t, &p_inst, &mut frame_draws);
             for ei in &enemy_insts {
                 rig.append_draws(anim_t * 0.75, ei, &mut frame_draws);
             }
             if !bolt_insts.is_empty() {
                 frame_draws.push(rrising_render::DrawCall {
-                    mesh: &box_mesh,
+                    mesh: &bolt_mesh,
                     instances: &bolt_insts,
                     texture: &bolt_tex.view,
                     cutout: false,
                 });
             }
-            if !hp_green_insts.is_empty() {
-                frame_draws.push(rrising_render::DrawCall {
-                    mesh: &box_mesh,
-                    instances: &hp_green_insts,
-                    texture: &hp_tex.view,
-                    cutout: false,
-                });
-            }
-            if !hp_flash_insts.is_empty() {
-                frame_draws.push(rrising_render::DrawCall {
-                    mesh: &box_mesh,
-                    instances: &hp_flash_insts,
-                    texture: &hp_red.view,
-                    cutout: false,
-                });
-            }
 
-            let focus = [origin[0] + 0.5, base_y + 1.0, origin[2]];
-            let uniforms = build_uniforms(focus, 13.5, 0.35, 0.62, aspect, &cycle);
-            let (w, h, rgba) = renderer.render_to_image(&uniforms, &frame_draws)?;
+            let focus = [origin[0] + 0.4, base_y + 1.0, origin[2]];
+            let uniforms = build_uniforms(focus, 15.5, -3.05, 0.68, aspect, &cycle);
+
+            // Project living enemies into 2D screen-space for real V Rising 2D HP bars!
+            let enemy_bars: Vec<(f32, f32, f32)> = agents
+                .iter()
+                .filter(|a| !a.health.is_dead)
+                .filter_map(|a| {
+                    let head = [
+                        a.body.position[0],
+                        a.body.position[1] + 2.35,
+                        a.body.position[2],
+                    ];
+                    let (sx, sy) = hud::project_world_to_screen(
+                        &uniforms.view_proj,
+                        head,
+                        args.width,
+                        args.height,
+                    )?;
+                    Some((sx, sy, a.health.value / a.health.max_health.max(1.0)))
+                })
+                .collect();
+            let mut cooldowns = [0.0f32; 8];
+            if let Some(cf) = last_cast_frame {
+                let elapsed = (i - cf) as f32 / 12.0;
+                cooldowns[1] = (1.0 - elapsed).clamp(0.0, 1.0);
+            }
+            let hud_state = hud::HudFrameState {
+                width: args.width,
+                height: args.height,
+                player_hp_frac: 0.92,
+                blood_frac: 0.78,
+                is_day: cycle.time_of_day() == vrising_sim::world_time::TimeOfDay::Day,
+                day_progress: cycle.time_since_midnight() / cycle.day_duration_in_seconds,
+                cooldowns,
+                enemy_bars,
+            };
+            let hud_rects = hud_assets.build_rects(&hud_state);
+            let overlays = hud_assets.overlay_draws(&hud_rects, hud_state.is_day);
+
+            let (w, h, rgba) =
+                renderer.render_to_image_with_overlay(&uniforms, &frame_draws, &overlays)?;
             if let Some(dir) = &args.capture_combat_gif_dir {
                 save_png(&dir.join(format!("frame_{i:03}.png")), w, h, rgba.clone())?;
             }
-            if i == 11 {
+            if i == 12 {
                 if let Some(out_png) = &args.capture_combat_png {
                     save_png(out_png, w, h, rgba)?;
                     println!(
-                        "[vrising-client] Wrote Combat M3 PNG {} (enemy0_hp={:.1}, dead={})",
+                        "[vrising-client] Wrote Stage C Real Terrain + 2D HUD PNG {} (enemy0_hp={:.1}, dead={})",
                         out_png.display(),
                         agents[0].health.value,
                         agents[0].health.is_dead
@@ -573,7 +501,7 @@ fn main() -> Result<()> {
             }
         }
         println!(
-            "[vrising-client] Combat M3 final: enemy0_hp={:.1} (dead={}), enemy1_hp={:.1} (dead={})",
+            "[vrising-client] Combat Stage C final: enemy0_hp={:.1} (dead={}), enemy1_hp={:.1} (dead={})",
             agents[0].health.value,
             agents[0].health.is_dead,
             agents[1].health.value,
