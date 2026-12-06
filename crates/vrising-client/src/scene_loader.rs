@@ -313,72 +313,6 @@ pub fn load_world_chunk(
     let archives = catalog.archive_paths(&archives_dir);
     let content = GameContent::open(data_dir, &archives, tpk_path)?;
     let layouts = TypeLayouts::from_json(&std::fs::read(layouts_path)?)?;
-    let scene = SceneFile::open(scene_path)?;
-    let resolved = layouts.resolve_scene(&scene)?;
-    let sc = scene.shared_and_managed_components()?;
-    let ruo = find_referenced_objects(&content, &catalog, scene_path)?;
-    let (_, bytes) = content
-        .player()
-        .behaviour(&ruo)
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
-    let pptrs = parse_pptr_table(&bytes)?;
-    let resolve = |i: i32| -> Option<ObjRef> {
-        content
-            .player()
-            .resolve_pptr(&ruo.file, *pptrs.get(usize::try_from(i).ok()?)?)
-            .ok()
-            .flatten()
-    };
-    let class_of = |v: &[i32]| {
-        let mut counts: HashMap<&str, usize> = HashMap::new();
-        for &i in v {
-            if let Some(r) = resolve(i) {
-                if let Some(c) = content.player().class_name(&r) {
-                    *counts.entry(c).or_default() += 1;
-                }
-            }
-        }
-        counts
-            .into_iter()
-            .max_by_key(|(_, n)| *n)
-            .map(|(c, _)| c.to_owned())
-    };
-
-    struct ArrayTable {
-        meshes: Vec<Option<ObjRef>>,
-        materials: Vec<Option<ObjRef>>,
-    }
-    let mut tables: HashMap<i32, ArrayTable> = HashMap::new();
-    let mut cursor = 0usize;
-    for (j, rec) in sc.managed_shared_records.iter().enumerate() {
-        if rec.stable_type_hash != MANAGED_RENDER_MESH_ARRAY_HASH {
-            continue;
-        }
-        for off in cursor..sc.managed_blob.len() {
-            let Ok((a, b, end)) = parse_index_arrays(&sc.managed_blob[off..], pptrs.len()) else {
-                continue;
-            };
-            if a.is_empty() || b.is_empty() {
-                continue;
-            }
-            let (m_idx, mat_idx) = match (class_of(&a).as_deref(), class_of(&b).as_deref()) {
-                (Some("Mesh"), Some("Material")) => (a, b),
-                (Some("Material"), Some("Mesh")) => (b, a),
-                _ => continue,
-            };
-            let serialized = i32::try_from(sc.unmanaged.len() + j + 1)?;
-            tables.insert(
-                serialized,
-                ArrayTable {
-                    meshes: m_idx.into_iter().map(resolve).collect(),
-                    materials: mat_idx.into_iter().map(resolve).collect(),
-                },
-            );
-            cursor = off + end;
-            break;
-        }
-    }
-
     let mut meshes = Vec::new();
     let mut textures = Vec::new();
     let mut mesh_cache: HashMap<ObjRef, Option<usize>> = HashMap::new();
@@ -386,162 +320,346 @@ pub fn load_world_chunk(
     let mut tex_cache: HashMap<ObjRef, Option<usize>> = HashMap::new();
     let mut batch_map: HashMap<(usize, Option<usize>, bool), usize> = HashMap::new();
     let mut batches: Vec<DrawBatch> = Vec::new();
-
-    let mut bounds_min = [f32::INFINITY; 3];
-    let mut bounds_max = [f32::NEG_INFINITY; 3];
     let mut resolved_instances = 0usize;
 
-    // Map each chunk to its shared component remap slice.
-    let mut chunk_values: Vec<&[i32]> = Vec::with_capacity(resolved.chunks.len());
-    let mut at = 0usize;
-    let mut mapping_ok = true;
-    for chunk in &resolved.chunks {
-        let k = match resolved
-            .archetypes
-            .get(chunk.header.archetype_index as usize)
-        {
-            Some(Some(a)) => a
-                .types
-                .iter()
-                .filter(|t| t.is_shared_component_type() && !t.is_chunk_component())
-                .count(),
-            _ => {
-                mapping_ok = false;
-                0
-            }
-        };
-        let slice = sc
-            .shared_component_remap
-            .get(at..at + k)
-            .unwrap_or_else(|| {
-                mapping_ok = false;
-                &[]
-            });
-        chunk_values.push(slice);
-        at += k;
-    }
-    if mapping_ok {
-        mapping_ok = at == sc.shared_component_remap.len();
-    }
-
-    for (ci, chunk) in resolved.chunks.iter().enumerate() {
-        let table = if mapping_ok {
-            chunk_values
-                .get(ci)
-                .and_then(|vals| vals.iter().find_map(|id| tables.get(id)))
-        } else if tables.len() == 1 {
-            tables.values().next()
-        } else {
-            None
-        };
-        let Some(table) = table else {
-            continue;
-        };
-
-        for row in 0..chunk.header.count as usize {
-            let Some(m) = resolved.component_f32s::<16>(ci, row, LOCAL_TO_WORLD_HASH)? else {
-                continue;
-            };
-            if m.iter().any(|x| !x.is_finite()) {
-                continue;
-            }
-            let Some(mmi_bytes) = resolved.component_bytes(ci, row, MATERIAL_MESH_INFO_HASH)?
-            else {
-                continue;
-            };
-            if mmi_bytes.len() < 8 {
-                continue;
-            }
-            let info = MaterialMeshInfo {
-                material: i32::from_le_bytes(mmi_bytes[0..4].try_into().unwrap()),
-                mesh: i32::from_le_bytes(mmi_bytes[4..8].try_into().unwrap()),
-                sub_mesh_index_info: 0,
-            };
-            if info.has_material_mesh_index_range()
-                || info.is_runtime_mesh()
-                || info.is_runtime_material()
-            {
-                continue;
-            }
-            let Some(Some(mesh_ref)) = usize::try_from(info.mesh_array_index())
+    let mut ingest_visual_scene = |sp: &Path| -> Result<([f32; 3], [f32; 3])> {
+        let mut s_min = [f32::INFINITY; 3];
+        let mut s_max = [f32::NEG_INFINITY; 3];
+        let sf = SceneFile::open(sp)?;
+        let resolved = layouts.resolve_scene(&sf)?;
+        let sc = sf.shared_and_managed_components()?;
+        let ruo = find_referenced_objects(&content, &catalog, sp)?;
+        let (_, bytes) = content
+            .player()
+            .behaviour(&ruo)
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let pptrs = parse_pptr_table(&bytes)?;
+        let resolve = |i: i32| -> Option<ObjRef> {
+            content
+                .player()
+                .resolve_pptr(&ruo.file, *pptrs.get(usize::try_from(i).ok()?)?)
                 .ok()
-                .and_then(|i| table.meshes.get(i))
-            else {
-                continue;
-            };
-            let mesh_idx = *mesh_cache.entry(mesh_ref.clone()).or_insert_with(|| {
-                let um = content.read_mesh(mesh_ref).ok()?;
-                let gpu = renderer.upload_mesh(&um).ok()?;
-                meshes.push(gpu);
-                Some(meshes.len() - 1)
-            });
-            let Some(mesh_idx) = mesh_idx else { continue };
-
-            let (tex_idx, cutout, transparent) = match usize::try_from(info.material_array_index())
-                .ok()
-                .and_then(|i| table.materials.get(i))
-                .and_then(|o| o.as_ref())
-            {
-                None => (None, false, false),
-                Some(mat_ref) => *mat_cache.entry(mat_ref.clone()).or_insert_with(|| {
-                    let Ok(mat) = content.read_material(mat_ref) else {
-                        return (None, false, false);
-                    };
-                    let tr = is_transparent(&mat);
-                    let co = is_cutout(&mat);
-                    let tx = base_map_ref(&mat).and_then(|tr_ref| {
-                        *tex_cache.entry(tr_ref.clone()).or_insert_with(|| {
-                            let ut = read_base_map(&content, &tr_ref).ok()?;
-                            let gpu = renderer.upload_texture(&ut).ok()?;
-                            textures.push(gpu);
-                            Some(textures.len() - 1)
-                        })
-                    });
-                    (tx, co, tr)
-                }),
-            };
-            if transparent {
-                continue;
+                .flatten()
+        };
+        let class_of = |v: &[i32]| {
+            let mut counts: HashMap<&str, usize> = HashMap::new();
+            for &i in v {
+                if let Some(r) = resolve(i) {
+                    if let Some(c) = content.player().class_name(&r) {
+                        *counts.entry(c).or_default() += 1;
+                    }
+                }
             }
+            counts
+                .into_iter()
+                .max_by_key(|(_, n)| *n)
+                .map(|(c, _)| c.to_owned())
+        };
 
-            let tx = m[12];
-            let ty = m[13];
-            let tz = m[14];
-            bounds_min[0] = bounds_min[0].min(tx);
-            bounds_min[1] = bounds_min[1].min(ty);
-            bounds_min[2] = bounds_min[2].min(tz);
-            bounds_max[0] = bounds_max[0].max(tx);
-            bounds_max[1] = bounds_max[1].max(ty);
-            bounds_max[2] = bounds_max[2].max(tz);
-
-            let key = (mesh_idx, tex_idx, cutout);
-            let bi = *batch_map.entry(key).or_insert_with(|| {
-                batches.push(DrawBatch {
-                    mesh_idx,
-                    tex_idx,
-                    cutout,
-                    instances: Vec::new(),
-                });
-                batches.len() - 1
-            });
-            batches[bi].instances.push(Instance {
-                model: [
-                    [m[0], m[1], m[2], m[3]],
-                    [m[4], m[5], m[6], m[7]],
-                    [m[8], m[9], m[10], m[11]],
-                    [m[12], m[13], m[14], m[15]],
-                ],
-            });
-            resolved_instances += 1;
+        struct ArrayTable {
+            meshes: Vec<Option<ObjRef>>,
+            materials: Vec<Option<ObjRef>>,
         }
+        let mut tables: HashMap<i32, ArrayTable> = HashMap::new();
+        let mut cursor = 0usize;
+        for (j, rec) in sc.managed_shared_records.iter().enumerate() {
+            if rec.stable_type_hash != MANAGED_RENDER_MESH_ARRAY_HASH {
+                continue;
+            }
+            for off in cursor..sc.managed_blob.len() {
+                let Ok((a, b, end)) = parse_index_arrays(&sc.managed_blob[off..], pptrs.len())
+                else {
+                    continue;
+                };
+                if a.is_empty() || b.is_empty() {
+                    continue;
+                }
+                let (m_idx, mat_idx) = match (class_of(&a).as_deref(), class_of(&b).as_deref()) {
+                    (Some("Mesh"), Some("Material")) => (a, b),
+                    (Some("Material"), Some("Mesh")) => (b, a),
+                    _ => continue,
+                };
+                let serialized = i32::try_from(sc.unmanaged.len() + j + 1)?;
+                tables.insert(
+                    serialized,
+                    ArrayTable {
+                        meshes: m_idx.into_iter().map(resolve).collect(),
+                        materials: mat_idx.into_iter().map(resolve).collect(),
+                    },
+                );
+                cursor = off + end;
+                break;
+            }
+        }
+
+        let mut chunk_values: Vec<&[i32]> = Vec::with_capacity(resolved.chunks.len());
+        let mut at = 0usize;
+        let mut mapping_ok = true;
+        for chunk in &resolved.chunks {
+            let k = match resolved
+                .archetypes
+                .get(chunk.header.archetype_index as usize)
+            {
+                Some(Some(a)) => a
+                    .types
+                    .iter()
+                    .filter(|t| t.is_shared_component_type() && !t.is_chunk_component())
+                    .count(),
+                _ => {
+                    mapping_ok = false;
+                    0
+                }
+            };
+            let slice = sc
+                .shared_component_remap
+                .get(at..at + k)
+                .unwrap_or_else(|| {
+                    mapping_ok = false;
+                    &[]
+                });
+            chunk_values.push(slice);
+            at += k;
+        }
+        if mapping_ok {
+            mapping_ok = at == sc.shared_component_remap.len();
+        }
+
+        for (ci, chunk) in resolved.chunks.iter().enumerate() {
+            let table = if mapping_ok {
+                chunk_values
+                    .get(ci)
+                    .and_then(|vals| vals.iter().find_map(|id| tables.get(id)))
+            } else if tables.len() == 1 {
+                tables.values().next()
+            } else {
+                None
+            };
+            let Some(table) = table else {
+                continue;
+            };
+
+            for row in 0..chunk.header.count as usize {
+                let Some(m) = resolved.component_f32s::<16>(ci, row, LOCAL_TO_WORLD_HASH)? else {
+                    continue;
+                };
+                if m.iter().any(|x| !x.is_finite()) {
+                    continue;
+                }
+                let Some(mmi_bytes) = resolved.component_bytes(ci, row, MATERIAL_MESH_INFO_HASH)?
+                else {
+                    continue;
+                };
+                if mmi_bytes.len() < 8 {
+                    continue;
+                }
+                let info = MaterialMeshInfo {
+                    material: i32::from_le_bytes(mmi_bytes[0..4].try_into().unwrap()),
+                    mesh: i32::from_le_bytes(mmi_bytes[4..8].try_into().unwrap()),
+                    sub_mesh_index_info: 0,
+                };
+                if info.has_material_mesh_index_range()
+                    || info.is_runtime_mesh()
+                    || info.is_runtime_material()
+                {
+                    continue;
+                }
+                let Some(Some(mesh_ref)) = usize::try_from(info.mesh_array_index())
+                    .ok()
+                    .and_then(|i| table.meshes.get(i))
+                else {
+                    continue;
+                };
+                let mesh_idx = *mesh_cache.entry(mesh_ref.clone()).or_insert_with(|| {
+                    let um = content.read_mesh(mesh_ref).ok()?;
+                    let gpu = renderer.upload_mesh(&um).ok()?;
+                    meshes.push(gpu);
+                    Some(meshes.len() - 1)
+                });
+                let Some(mesh_idx) = mesh_idx else { continue };
+
+                let (tex_idx, cutout, transparent) =
+                    match usize::try_from(info.material_array_index())
+                        .ok()
+                        .and_then(|i| table.materials.get(i))
+                        .and_then(|o| o.as_ref())
+                    {
+                        None => (None, false, false),
+                        Some(mat_ref) => *mat_cache.entry(mat_ref.clone()).or_insert_with(|| {
+                            let Ok(mat) = content.read_material(mat_ref) else {
+                                return (None, false, false);
+                            };
+                            let tr = is_transparent(&mat);
+                            let co = is_cutout(&mat);
+                            let tx = base_map_ref(&mat).and_then(|tr_ref| {
+                                *tex_cache.entry(tr_ref.clone()).or_insert_with(|| {
+                                    let ut = read_base_map(&content, &tr_ref).ok()?;
+                                    let gpu = renderer.upload_texture(&ut).ok()?;
+                                    textures.push(gpu);
+                                    Some(textures.len() - 1)
+                                })
+                            });
+                            (tx, co, tr)
+                        }),
+                    };
+                if transparent {
+                    continue;
+                }
+
+                let tx = m[12];
+                let ty = m[13];
+                let tz = m[14];
+                s_min[0] = s_min[0].min(tx);
+                s_min[1] = s_min[1].min(ty);
+                s_min[2] = s_min[2].min(tz);
+                s_max[0] = s_max[0].max(tx);
+                s_max[1] = s_max[1].max(ty);
+                s_max[2] = s_max[2].max(tz);
+
+                let key = (mesh_idx, tex_idx, cutout);
+                let bi = *batch_map.entry(key).or_insert_with(|| {
+                    batches.push(DrawBatch {
+                        mesh_idx,
+                        tex_idx,
+                        cutout,
+                        instances: Vec::new(),
+                    });
+                    batches.len() - 1
+                });
+                batches[bi].instances.push(Instance {
+                    model: [
+                        [m[0], m[1], m[2], m[3]],
+                        [m[4], m[5], m[6], m[7]],
+                        [m[8], m[9], m[10], m[11]],
+                        [m[12], m[13], m[14], m[15]],
+                    ],
+                });
+                resolved_instances += 1;
+            }
+        }
+        Ok((s_min, s_max))
+    };
+
+    // 1. Load primary chunk.
+    let (mut bounds_min, mut bounds_max) = ingest_visual_scene(scene_path)?;
+
+    // 2. Automatically stream neighboring visual chunks bordering `[bounds_min..bounds_max]`
+    // so there is zero grey world-edge cutoff around the Silverlight valley!
+    if let Some(scenes_dir) = scene_path.parent() {
+        let margin = 85.0f32;
+        let q_min_x = bounds_min[0] - margin;
+        let q_max_x = bounds_max[0] + margin;
+        let q_min_z = bounds_min[2] - margin;
+        let q_max_z = bounds_max[2] + margin;
+        let primary_name = scene_path.file_name();
+        let mut neighbors_loaded = 0usize;
+        if let Ok(entries) = std::fs::read_dir(scenes_dir) {
+            for ent in entries.flatten() {
+                if neighbors_loaded >= 6 {
+                    break;
+                }
+                let p = ent.path();
+                if p.file_name() == primary_name {
+                    continue;
+                }
+                if !p
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.ends_with(".0.entities"))
+                {
+                    continue;
+                }
+                // Quick LocalToWorld sample check: only accept true ADJACENT neighbor chunks
+                // (whose centroid lies outside the primary chunk's valley footprint, so we never
+                // load overlapping LOD/dungeon/roof layers on top of the valley!).
+                let near = (|| -> Option<bool> {
+                    let sf = SceneFile::open(&p).ok()?;
+                    let res = layouts.resolve_scene(&sf).ok()?;
+                    let mut sum_x = 0.0f64;
+                    let mut sum_z = 0.0f64;
+                    let mut n = 0usize;
+                    let mut touches_margin = false;
+                    for (ci, ch) in res.chunks.iter().enumerate() {
+                        if ch.header.count == 0 {
+                            continue;
+                        }
+                        let step = (ch.header.count as usize / 6).max(1);
+                        for row in (0..ch.header.count as usize).step_by(step) {
+                            if let Ok(Some(m)) =
+                                res.component_f32s::<16>(ci, row, LOCAL_TO_WORLD_HASH)
+                            {
+                                let x = m[12];
+                                let z = m[14];
+                                if x.is_finite() && z.is_finite() {
+                                    sum_x += f64::from(x);
+                                    sum_z += f64::from(z);
+                                    n += 1;
+                                    if x >= q_min_x
+                                        && x <= q_max_x
+                                        && z >= q_min_z
+                                        && z <= q_max_z
+                                    {
+                                        touches_margin = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if !touches_margin || n == 0 {
+                        return Some(false);
+                    }
+                    let cx = (sum_x / n as f64) as f32;
+                    let cz = (sum_z / n as f64) as f32;
+                    let inside_primary = cx >= bounds_min[0]
+                        && cx <= bounds_max[0]
+                        && cz >= bounds_min[2]
+                        && cz <= bounds_max[2];
+                    Some(!inside_primary)
+                })()
+                .unwrap_or(false);
+                if near && ingest_visual_scene(&p).is_ok() {
+                    neighbors_loaded += 1;
+                }
+            }
+        }
+        println!("[vrising-client] Streamed {neighbors_loaded} neighboring terrain chunks");
     }
+    drop(ingest_visual_scene);
 
     // Load 1:1 tile collision & heights into `vrising_sim::map_collision::TileCollisionMap`
-    // from both the client scene AND matching server scene (where dense TileBlobs live).
+    // by first populating `TileTemplateCatalog::read_scene` across server TileData prefabs,
+    // then collecting placed world-space `TilePosition` collisions & heights!
     let mut collision = TileCollisionMap::new();
     let mut blocked_tiles = 0usize;
     let mut height_tiles = 0usize;
     let mut tile_cat = TileTemplateCatalog::default();
+    let server_scenes = Path::new(
+        r"e:\Games\steamapps\common\VRising\VRising_Server\VRisingServer_Data\StreamingAssets\EntityScenes",
+    );
+    let server_layouts_path = std::env::temp_dir().join("rrising-server-type-layouts.json");
+    let srv_layouts_opt = std::fs::read(&server_layouts_path)
+        .ok()
+        .and_then(|b| TypeLayouts::from_server_json(&b).ok());
+    let tile_layouts = srv_layouts_opt.as_ref().unwrap_or(&layouts);
+
+    let mut srv_paths = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(server_scenes) {
+        for ent in entries.flatten() {
+            let p = ent.path();
+            if p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.ends_with(".0.entities"))
+            {
+                srv_paths.push(p);
+            }
+        }
+    }
+    // Pass 1: Read TileData templates from server scenes into TileTemplateCatalog.
+    for p in &srv_paths {
+        if let Ok(sf) = SceneFile::open(p) {
+            let _ = tile_cat.read_scene(&sf, tile_layouts);
+        }
+    }
+    // Pass 2: Collect placed collision flags & heights from primary + server scenes.
     let mut ingest_tiles = |sf: &SceneFile, ly: &TypeLayouts| -> usize {
         if let Ok((flags, heights)) = tile_cat.collect_scene_collision_and_heights(sf, ly) {
             for (tile, bits) in flags {
@@ -557,17 +675,7 @@ pub fn load_world_chunk(
         }
         blocked_tiles
     };
-    let mut cur_blocked = ingest_tiles(&scene, &layouts);
-    // Also ingest server-side TileBlobs for the same scene GUID (and nearby server tile scenes
-    // when the primary visual chunk does not embed dense server TileBlobs).
-    let server_scenes = Path::new(
-        r"e:\Games\steamapps\common\VRising\VRising_Server\VRisingServer_Data\StreamingAssets\EntityScenes",
-    );
-    let server_layouts_path = std::env::temp_dir().join("rrising-server-type-layouts.json");
-    let srv_layouts_opt = std::fs::read(&server_layouts_path)
-        .ok()
-        .and_then(|b| TypeLayouts::from_server_json(&b).ok());
-    let tile_layouts = srv_layouts_opt.as_ref().unwrap_or(&layouts);
+    let mut cur_blocked = 0usize;
     if let Some(fname) = scene_path.file_name() {
         let srv_scene_path = server_scenes.join(fname);
         if let Ok(srv_sf) = SceneFile::open(&srv_scene_path) {
@@ -575,27 +683,22 @@ pub fn load_world_chunk(
         }
     }
     if cur_blocked == 0 {
-        if let Ok(entries) = std::fs::read_dir(server_scenes) {
-            let mut scanned = 0usize;
-            for ent in entries.flatten() {
-                let p = ent.path();
-                if p.file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.ends_with(".0.entities"))
-                {
-                    if let Ok(srv_sf) = SceneFile::open(&p) {
-                        cur_blocked = ingest_tiles(&srv_sf, tile_layouts);
-                        scanned += 1;
-                    }
-                    if cur_blocked >= 2_000 || scanned >= 40 {
-                        break;
-                    }
-                }
+        for p in srv_paths.iter().take(48) {
+            if let Ok(srv_sf) = SceneFile::open(p) {
+                cur_blocked = ingest_tiles(&srv_sf, tile_layouts);
+            }
+            if cur_blocked >= 4_000 {
+                break;
             }
         }
     }
     drop(ingest_tiles);
-    log::info!("ingested {blocked_tiles} blocked tiles and {height_tiles} height samples");
+    println!(
+        "[vrising-client] TileBlob catalog: {} templates -> {} blocked tiles, {} height samples",
+        tile_cat.len(),
+        blocked_tiles,
+        height_tiles
+    );
 
     // Optional visual overlay of 1:1 Ghidra `TileCollisionMap` blocked tiles.
     if show_collision_overlay && blocked_tiles > 0 {

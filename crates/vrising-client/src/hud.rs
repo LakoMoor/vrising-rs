@@ -236,7 +236,9 @@ pub struct HudFrameState {
     pub enemies: Vec<EnemyNameplate>,
     pub show_inventory: bool,
     pub show_castle: bool,
+    pub show_spellbook: bool,
     pub castle_status: String,
+    pub castle_essence: u32,
     pub gear_level: u32,
     pub phys_power: f32,
     pub spell_power: f32,
@@ -263,7 +265,9 @@ impl Default for HudFrameState {
             enemies: Vec::new(),
             show_inventory: false,
             show_castle: false,
+            show_spellbook: false,
             castle_status: "CLAIMABLE (LVL 2)".into(),
+            castle_essence: 250,
             gear_level: 34,
             phys_power: 28.5,
             spell_power: 36.0,
@@ -343,9 +347,14 @@ impl HudAssets {
             let bx = e.screen_x - bw * 0.5;
             let by = e.screen_y - 16.0;
 
-            // Level box to the left of the bar
+            // Level box to the left of the bar (dark obsidian tint so golden level digits pop)
             let lbox = [bx - 22.0, by - 5.0, 20.0, 20.0];
-            self.push_sprite_or_flat(&mut out, self.unit_level_box, lbox, [1.0, 1.0, 1.0, 0.95]);
+            self.push_sprite_or_flat(
+                &mut out,
+                self.unit_level_box,
+                lbox,
+                [0.22, 0.20, 0.26, 0.96],
+            );
 
             // Health bar background, crimson fill, and ornate highlight frame
             self.push_sprite_or_flat(
@@ -812,8 +821,8 @@ impl HudAssets {
         self.push_sprite_or_flat(
             &mut out,
             self.menu_bg,
-            [tr_x, tr_y, 268.0, 68.0],
-            [0.09, 0.08, 0.11, 0.78],
+            [tr_x, tr_y, 316.0, 68.0],
+            [0.09, 0.08, 0.11, 0.80],
         );
         out.push_sprite(
             self.announcement_skull,
@@ -827,7 +836,7 @@ impl HudAssets {
         };
         out.push_sprite(
             env_icon,
-            [tr_x + 232.0, tr_y + 10.0, 26.0, 26.0],
+            [tr_x + 280.0, tr_y + 10.0, 26.0, 26.0],
             if s.is_day {
                 [0.98, 0.82, 0.36, 0.95]
             } else {
@@ -922,16 +931,16 @@ impl HudAssets {
             }
         }
 
-        // Bottom-right subtle keybind hints ([TAB] Inventory  [H] Castle Heart)
+        // Bottom-right subtle keybind hints ([TAB] Inventory  [J] Spells  [H] Castle)
         {
             let mut txt = Vec::new();
             self.font.push_text(
                 &mut txt,
-                "[TAB] Inventory   [H] Castle Heart",
-                w - 246.0,
+                "[TAB] Inventory   [J] Spells   [H] Castle",
+                w - 296.0,
                 h - 24.0,
-                0.98,
-                [0.82, 0.78, 0.70, 0.85],
+                0.96,
+                [0.82, 0.78, 0.70, 0.86],
             );
             for q in txt {
                 out.push(FONT_TEX_IDX, q);
@@ -1088,9 +1097,10 @@ impl HudAssets {
                 1.2,
                 [0.95, 0.92, 0.90, 1.0],
             );
+            let ess_str = format!("ESSENCE: {} / 500", s.castle_essence);
             self.font.push_text(
                 &mut txt,
-                "ESSENCE: 250 / 500",
+                &ess_str,
                 chx + 98.0,
                 chy + 114.0,
                 1.15,
@@ -1117,6 +1127,78 @@ impl HudAssets {
             }
         }
 
+        // -----------------------------------------------------------------
+        // 6. 1:1 SPELLBOOK MENU (J) — BLOOD MAGIC SCHOOL
+        // -----------------------------------------------------------------
+        if s.show_spellbook {
+            let sw = 360.0;
+            let sh = 310.0;
+            let sx0 = cx - sw * 0.5;
+            let sy0 = 96.0;
+            self.push_sprite_or_flat(
+                &mut out,
+                self.menu_bg,
+                [sx0, sy0, sw, sh],
+                [0.11, 0.09, 0.14, 0.95],
+            );
+            let spells = [
+                (2usize, "SHADOWBOLT [E]", "180% Spell Power • 3.5s CD"),
+                (3usize, "VEIL OF BLOOD [SPC]", "Dash + Illusion • 8.0s CD"),
+                (4usize, "BLOOD RITE [R]", "Counter + Leech • 9.0s CD"),
+                (5usize, "BLOOD MEND [C]", "Recoverable HP Channel"),
+                (7usize, "CRIMSON BEAM [T]", "Ultimate • 600% Spell Power"),
+            ];
+            let mut txt = Vec::new();
+            self.font.push_text_centered(
+                &mut txt,
+                "BLOOD SPELLBOOK [J]",
+                sx0 + sw * 0.5,
+                sy0 + 16.0,
+                1.42,
+                [0.98, 0.84, 0.62, 1.0],
+            );
+            for (row, &(icon_idx, title, desc)) in spells.iter().enumerate() {
+                let ry = sy0 + 48.0 + row as f32 * 50.0;
+                out.push_sprite(
+                    self.ability_slot_bg,
+                    [sx0 + 18.0, ry, 40.0, 40.0],
+                    [0.9, 0.9, 0.95, 0.96],
+                );
+                out.push_sprite(
+                    self.ability_icons[icon_idx],
+                    [sx0 + 21.0, ry + 3.0, 34.0, 34.0],
+                    [1.0, 1.0, 1.0, 1.0],
+                );
+                let fr = if icon_idx == 7 {
+                    self.ability_frame_ulti
+                } else if icon_idx == 3 {
+                    self.ability_frame_travel
+                } else {
+                    self.ability_frame_basic
+                };
+                out.push_sprite(fr, [sx0 + 14.0, ry - 4.0, 48.0, 48.0], [1.0, 1.0, 1.0, 1.0]);
+                self.font.push_text(
+                    &mut txt,
+                    title,
+                    sx0 + 70.0,
+                    ry + 4.0,
+                    1.15,
+                    [0.96, 0.90, 0.82, 1.0],
+                );
+                self.font.push_text(
+                    &mut txt,
+                    desc,
+                    sx0 + 70.0,
+                    ry + 22.0,
+                    0.95,
+                    [0.82, 0.72, 0.86, 0.94],
+                );
+            }
+            for q in txt {
+                out.push(FONT_TEX_IDX, q);
+            }
+        }
+
         out
     }
 
@@ -1136,6 +1218,55 @@ impl HudAssets {
             );
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HudAction {
+    CastAbility(usize),
+    UpgradeCastleHeart,
+}
+
+/// Hit-test a left mouse click against interactive 1:1 HUD elements (Ability Bar slots &
+/// Castle Heart Upgrade button).
+pub fn hit_test_click(
+    width: u32,
+    height: u32,
+    show_castle: bool,
+    cursor: [f32; 2],
+) -> Option<HudAction> {
+    let w = width as f32;
+    let h = height as f32;
+    let cx = w * 0.5;
+    let [mx, my] = cursor;
+
+    // 1. Check 8 Ability Bar slots.
+    let slot_sz = 48.0;
+    let gap = 6.0;
+    let orb_sz = 104.0;
+    let bar_y = h - 76.0;
+    let left_start = cx - orb_sz * 0.5 - 14.0 - 4.0 * slot_sz - 3.0 * gap;
+    let right_start = cx + orb_sz * 0.5 + 14.0;
+    for i in 0..8 {
+        let sx = if i < 4 {
+            left_start + i as f32 * (slot_sz + gap)
+        } else {
+            right_start + (i - 4) as f32 * (slot_sz + gap)
+        };
+        if mx >= sx && mx <= sx + slot_sz && my >= bar_y && my <= bar_y + slot_sz {
+            return Some(HudAction::CastAbility(i));
+        }
+    }
+
+    // 2. Check Castle Heart Upgrade button when Castle Heart menu is open.
+    if show_castle {
+        let cw = 320.0;
+        let chx = w - cw - 36.0;
+        let chy = 210.0;
+        if mx >= chx + 20.0 && mx <= chx + cw - 20.0 && my >= chy + 150.0 && my <= chy + 196.0 {
+            return Some(HudAction::UpgradeCastleHeart);
+        }
+    }
+    None
 }
 
 /// Project a world-space 3D point through `view_proj` into viewport pixel `(x, y)`.

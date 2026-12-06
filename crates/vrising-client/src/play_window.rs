@@ -60,6 +60,9 @@ struct PlayState {
     dash_cd: f32,
     show_inventory: bool,
     show_castle: bool,
+    show_spellbook: bool,
+    castle_level: u32,
+    castle_essence: u32,
     cursor_pos: Option<[f32; 2]>,
     last_frame: Instant,
     elapsed: f64,
@@ -223,6 +226,9 @@ impl ApplicationHandler for App {
             dash_cd: 0.0,
             show_inventory: false,
             show_castle: false,
+            show_spellbook: false,
+            castle_level: 2,
+            castle_essence: 250,
             cursor_pos: None,
             last_frame: Instant::now(),
             elapsed: 0.0,
@@ -252,6 +258,37 @@ impl ApplicationHandler for App {
                 button: MouseButton::Left,
                 ..
             } => {
+                let sz = s.window.inner_size();
+                if let Some(cur) = s.cursor_pos {
+                    if let Some(action) =
+                        hud::hit_test_click(sz.width, sz.height, s.show_castle, cur)
+                    {
+                        match action {
+                            hud::HudAction::UpgradeCastleHeart => {
+                                if s.castle_essence >= 50 && s.castle_level < 5 {
+                                    s.castle_essence -= 50;
+                                    s.castle_level += 1;
+                                    println!(
+                                        "[vrising-play] Upgraded Castle Heart to LVL {} (essence={})",
+                                        s.castle_level, s.castle_essence
+                                    );
+                                }
+                                return;
+                            }
+                            hud::HudAction::CastAbility(3) => {
+                                if s.dash_cd <= 0.0 {
+                                    s.player.position[0] += s.player.facing_yaw.sin() * 2.5;
+                                    s.player.position[2] += s.player.facing_yaw.cos() * 2.5;
+                                    s.dash_cd = 1.6;
+                                }
+                                return;
+                            }
+                            hud::HudAction::CastAbility(_) => {
+                                // Fall through to cast Shadowbolt below.
+                            }
+                        }
+                    }
+                }
                 if s.cast_cd <= 0.0 {
                     let target = s
                         .agents
@@ -300,6 +337,9 @@ impl ApplicationHandler for App {
                         }
                         if code == KeyCode::Tab {
                             s.show_inventory = !s.show_inventory;
+                        }
+                        if code == KeyCode::KeyJ {
+                            s.show_spellbook = !s.show_spellbook;
                         }
                         if code == KeyCode::KeyH || code == KeyCode::KeyB {
                             s.show_castle = !s.show_castle;
@@ -521,11 +561,13 @@ impl ApplicationHandler for App {
                     enemies,
                     show_inventory: s.show_inventory,
                     show_castle: s.show_castle,
+                    show_spellbook: s.show_spellbook,
                     castle_status: if claim_ok {
-                        "CLAIMABLE (LVL 2)".into()
+                        format!("CLAIMABLE (LVL {})", s.castle_level)
                     } else {
-                        "OWNED (LVL 2)".into()
+                        format!("OWNED (LVL {})", s.castle_level)
                     },
+                    castle_essence: s.castle_essence,
                     gear_level: 34,
                     phys_power: 28.5,
                     spell_power: 36.0,
