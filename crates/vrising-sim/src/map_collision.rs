@@ -140,11 +140,23 @@ impl TileCollisionMap {
             let t = step as f32 / steps as f32;
             let sample = [start_xz[0] + dx * t, start_xz[1] + dz * t];
             if let Some(tile) = self.check_circle(sample, radius, mask) {
-                let len = (dx * dx + dz * dz).sqrt().max(1e-6);
+                let x0 = tile[0] as f32 * TILE_SIZE;
+                let z0 = tile[1] as f32 * TILE_SIZE;
+                let cx = sample[0].clamp(x0, x0 + TILE_SIZE);
+                let cz = sample[1].clamp(z0, z0 + TILE_SIZE);
+                let nx = sample[0] - cx;
+                let nz = sample[1] - cz;
+                let nlen = (nx * nx + nz * nz).sqrt();
+                let normal = if nlen > 1e-6 {
+                    [nx / nlen, nz / nlen]
+                } else {
+                    let len = (dx * dx + dz * dz).sqrt().max(1e-6);
+                    [-dx / len, -dz / len]
+                };
                 out.hit = true;
                 out.started_overlapping = false;
                 out.hit_position = prev;
-                out.hit_normal = [-dx / len, -dz / len];
+                out.hit_normal = normal;
                 out.hit_tile = Some(tile);
                 break;
             }

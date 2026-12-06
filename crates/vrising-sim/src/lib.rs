@@ -5,4 +5,6 @@
 
 pub mod damage;
 pub mod map_collision;
+pub mod movement;
+pub mod patrol;
 pub mod world_time;

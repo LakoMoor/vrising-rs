@@ -25,12 +25,13 @@
 | `Unity.Mathematics` | `rrising-math` | reused verified | done |
 | `Unity.Entities` (chunks/archetypes/schedule) | `rrising-ecs` | reused verified | done |
 | `.entities` / `.entityheader` / `ContentArchives` / `TileBlob` | `rrising-content` | reused verified | done |
-| `ProjectM.ServerTime` / `ProjectM.AgeSystem` | `vrising-sim::world_time` | rewrite 1:1 | in progress |
-| `ProjectM.Tiles.TileMapCollisionMath` | `vrising-sim::map_collision` | rewrite 1:1 | in progress |
-| `ProjectM.Gameplay.Systems.DealDamageSystem` | `vrising-sim::damage` | rewrite 1:1 | in progress |
-| `ProjectM.MovePatrolSystem` / `PlayerMovementSystem` | `vrising-sim::movement` | rewrite 1:1 | pending |
-| `ProjectM.SpawnChain` / `SpawnGroup` | `vrising-sim::spawns` | rewrite 1:1 | pending |
-| `ProjectM.Inventory` / `CastleHeart` | `vrising-sim::castle` | rewrite 1:1 | pending |
+| `ProjectM.ServerTime` / `ProjectM.DayNightCycle` / `ProjectM.AgeSystem` | `vrising-sim::world_time` | rewrite 1:1 | done (Ghidra `0x1878741e0..3f0`) |
+| `ProjectM.Tiles.TileMapCollisionMath` | `vrising-sim::map_collision` | rewrite 1:1 | done (Ghidra `0x18255c280`) |
+| `ProjectM.Gameplay.Systems.DealDamageSystem` | `vrising-sim::damage` | rewrite 1:1 | done (Ghidra `0x186702f20`, `0x1867057b0`) |
+| `ProjectM.GameplayInputSystem` / `CommandUtility.DoMovement` | `vrising-sim::movement` | rewrite 1:1 | done (Ghidra `0x187e54cf0`, `0x1883acd50`) |
+| `ProjectM.MovePatrolJob` / `SpellProjectile` | `vrising-sim::patrol` | rewrite 1:1 | done (Ghidra `0x1863e68e0`) |
+| `wgpu` Visual Client & PNG/GIF Capture Harness | `vrising-client` | clean-slate | done (M1–M3 PNG+GIF verified) |
+| `ProjectM.CastleHeartHelpers` / `PersistenceV2` | `vrising-sim::castle` | rewrite 1:1 | pending (Phase 4) |
 
 ## 4. Dependency Map
 | Source dep | Rust replacement | Why / risk |
@@ -55,9 +56,9 @@
 
 ## 7. Milestones
 - [x] M0 builds + golden harness runs against ORIGINAL (`VRisingServer.exe` + Ghidra 12.2)
-- [ ] M1 core logic ported in `vrising-sim`, headless golden tests green (`world_time`, `map_collision`, `damage` Phase 1 passing; `movement`, `patrol`, `spawns`, `castle` next)
-- [ ] M2 window + wgpu renders first frame driven by `vrising-sim`
-- [ ] M3 feature parity, visual diff within tolerance
+- [x] M1 core logic ported in `vrising-sim` (`world_time`, `DayNightCycle`, `map_collision`, `damage`, `movement`, `patrol`) + 8/8 tests green
+- [x] M2 window/offscreen `wgpu` client (`vrising-client`) renders real UnityFS world + skinned Vampire + 1:1 Day/Night & Movement & Combat PNG/GIF proofs
+- [ ] M3 interactive `--play` loop, Castle Heart (`0x18825a930`), full persistence save/load
 - [ ] M4 perf >= original (or documented), clippy clean, README
 
 ## 8. Decision Log

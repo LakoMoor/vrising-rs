@@ -1,0 +1,24 @@
+[package]
+name = "vrising-client"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "vrising-client"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+env_logger.workspace = true
+image.workspace = true
+log.workspace = true
+pollster.workspace = true
+rrising-content.workspace = true
+rrising-ecs.workspace = true
+rrising-math.workspace = true
+rrising-render.workspace = true
+unity-formats.workspace = true
+vrising-sim.workspace = true
+wgpu.workspace = true
+winit.workspace = true
